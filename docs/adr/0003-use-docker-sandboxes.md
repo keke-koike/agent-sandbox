@@ -9,8 +9,8 @@
 
 ## Consequences
 
-専用プロファイルの管理単位は引き継ぐ。Colima を使う [従来の判断](0001-project-specific-colima-profiles.md) はこの判断で置き換える。`sbx` の既定の VM 内権限、ChatGPT 認証の分離、Git 代行役と Git の操作制限は別途検討する。これらの検討を通じて既に承認された保護要件の扱いを確定し、実機で確認した上で通常運用へ進む。
+専用プロファイルの管理単位は引き継ぐ。Colima を使う [従来の判断](0001-project-specific-colima-profiles.md) はこの判断で置き換える。
 
-2026-12-19: 権限・認証分離は [ADR 0004](0004-sbx-permissions-and-credentials.md) で確定した。
+基盤採用時に別途検討事項とした VM 内権限、ChatGPT 認証の分離、Git 代行役と Git の操作制限は、2026-12-19 に [ADR 0004](0004-sbx-permissions-and-credentials.md) で方針を確定した。
 
-比較結果は [実行基盤の比較調査](../../.scratch/colima-agent-sandbox/runtime-research.md) に記録した。
+選定時の比較調査は Git 履歴の `11b065b:.scratch/colima-agent-sandbox/runtime-research.md` で参照できる。
