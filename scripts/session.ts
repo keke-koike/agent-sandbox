@@ -1,21 +1,26 @@
 import { once } from "node:events";
 import { isDeepStrictEqual } from "node:util";
-import type { Profile } from "./profile.ts";
-import { inspectRegisteredSandbox } from "./profile.ts";
 import { localNetworks } from "./network.ts";
-import { checkOpenAiCredentialsOnly, isEmptyCollection, readSbx, sbx, spawnSbx } from "./sbx.ts";
+import {
+  checkOpenAiCredentialsOnly,
+  inspectSandboxWithIdentity,
+  isEmptyCollection,
+  readSbx,
+  sbx,
+  spawnSbx,
+} from "./sbx.ts";
 
 /**
- * 認証とポートの状態を確認して Codex セッションを開始する。
+ * 専用プロファイルの識別子・認証・ポートの状態を確認し、Codex セッションを開始する。
  * 接続ネットワークを監視し、セッション終了・中断時にはポートを解除して VM を停止する。
  */
 export async function startSession(
   name: string,
-  record: Profile,
+  record: { id: string; networks: readonly string[] },
   command: "run" | "resume",
   ports: number[],
 ): Promise<void> {
-  const details = inspectRegisteredSandbox(name, record);
+  const details = inspectSandboxWithIdentity(name, record.id);
   if (!details.auth_mode?.toLowerCase().startsWith("oauth")) {
     throw new Error("OpenAI OAuth is required: sbx secret set openai --oauth");
   }

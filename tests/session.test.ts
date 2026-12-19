@@ -1,17 +1,19 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   cpSync,
+  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { localNetworks } from "../scripts/network.ts";
@@ -65,7 +67,14 @@ syncBuiltinESMExports();
     auth: string,
     command: string,
     args: string[] = [],
-    options: { changeNetwork?: boolean; unregistered?: boolean; failGuest?: boolean } = {},
+    options: {
+      changeNetwork?: boolean;
+      unregistered?: boolean;
+      failGuest?: boolean;
+      hostProxy?: string;
+      changedMounts?: boolean;
+      changedPolicy?: boolean;
+    } = {},
   ) {
     writeFileSync(log, "");
     const result = spawnSync(join(repository, "sandbox.sh"), [command, project, ...args], {
@@ -81,6 +90,9 @@ syncBuiltinESMExports();
           : {}),
         TEST_UNREGISTERED: options.unregistered ? "1" : "",
         TEST_FAIL_GUEST: options.failGuest ? "1" : "",
+        TEST_HOST_PROXY: options.hostProxy ?? "direct",
+        TEST_CHANGED_MOUNTS: options.changedMounts ? "1" : "",
+        TEST_CHANGED_POLICY: options.changedPolicy ? "1" : "",
       },
       encoding: "utf8",
       timeout: 15000,
@@ -122,16 +134,8 @@ test("OAuth 未設定時の起動を拒否し、セッション終了時やネ�
   assert.deepEqual(changed.calls.at(-1), ["stop", name]);
 });
 
-test("登録済み専用プロファイルの識別子を照合し、リセットには明示的な確認を要求する", (t) => {
+test("登録済み専用プロファイルのリセットには明示的な確認を要求する", (t) => {
   const { cli, name, recordPath } = createCliFixture(t);
-  for (const command of ["status", "stop"]) {
-    const { result, calls } = cli("oauth · openai", command);
-    assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(calls, [
-      ["inspect", name, "--format", "json"],
-      [command === "status" ? "inspect" : "stop", name],
-    ]);
-  }
 
   const denied = cli("oauth · openai", "reset");
   assert.equal(denied.result.status, 1);
@@ -139,20 +143,55 @@ test("登録済み専用プロファイルの識別子を照合し、リセッ�
   assert.deepEqual(denied.calls, []);
   assert.ok(existsSync(recordPath));
 
-  const originalRecord = readFileSync(recordPath, "utf8");
-  const record = JSON.parse(originalRecord);
-  writeFileSync(recordPath, JSON.stringify({ ...record, id: "different-sandbox-id" }));
-  const identityMismatch = cli("oauth · openai", "reset", ["--yes"]);
-  assert.equal(identityMismatch.result.status, 1);
-  assert.match(identityMismatch.result.stderr, /Sandbox identity changed/);
-  assert.ok(!identityMismatch.calls.some((call) => call[0] === "rm"));
-  assert.ok(existsSync(recordPath));
-  writeFileSync(recordPath, originalRecord);
-
   const reset = cli("oauth · openai", "reset", ["--yes"]);
   assert.equal(reset.result.status, 0, reset.result.stderr);
   assert.deepEqual(reset.calls.at(-1), ["rm", "--force", name]);
   assert.ok(!existsSync(recordPath));
+});
+
+test("登録情報のプロジェクトパスまたは識別子が一致しない場合は全ての管理操作を拒否する", (t) => {
+  const { cli, recordPath, name } = createCliFixture(t);
+  const record = JSON.parse(readFileSync(recordPath, "utf8"));
+  const cases = [
+    { registered: { ...record, id: "different-sandbox-id" }, error: /Sandbox identity changed/ },
+    {
+      registered: { ...record, project: "/different-project" },
+      error: /Registered project path differs/,
+    },
+  ];
+  const commands = [
+    "prepare",
+    "run",
+    "resume",
+    "status",
+    "stop",
+    "reset",
+    "refresh-network",
+    "cache-clear",
+  ];
+
+  for (const { registered, error } of cases) {
+    writeFileSync(recordPath, JSON.stringify(registered));
+    for (const command of commands) {
+      const { result, calls } = cli(
+        "oauth · openai",
+        command,
+        command === "reset" ? ["--yes"] : [],
+      );
+      assert.equal(result.status, 1, command);
+      assert.match(result.stderr, error, command);
+      assert.ok(
+        !calls.some((call) => ["run", "create", "exec", "port", "rm", "stop"].includes(call[0])),
+        command,
+      );
+      const inspections = calls.filter((call) => call[0] === "inspect");
+      assert.deepEqual(
+        inspections,
+        registered.id !== record.id ? [["inspect", name, "--format", "json"]] : [],
+      );
+      assert.ok(existsSync(recordPath), command);
+    }
+  }
 });
 
 test("新しい専用プロファイルは準備成功時に登録し、失敗時は VM を削除する", (t) => {
@@ -194,4 +233,51 @@ test("新しい専用プロファイルは準備成功時に登録し、失敗�
   });
   assert.ok(prepared.calls.some((call) => call[0] === "stop" && call[1] === name));
   assert.ok(!prepared.calls.some((call) => call[0] === "rm"));
+});
+
+test("管理操作はホスト設定・共有範囲・通信ポリシーの違反を検出した時点で中止する", (t) => {
+  const { cli } = createCliFixture(t);
+  const cases = [
+    { options: { hostProxy: "system" }, error: /upstream proxy/ },
+    { options: { changedMounts: true }, error: /configuration differs/ },
+    { options: { changedPolicy: true }, error: /policy changed/ },
+  ];
+
+  for (const command of ["run", "resume", "prepare", "cache-clear"]) {
+    for (const { options, error } of cases) {
+      const { result, calls } = cli("oauth · openai", command, [], options);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, error);
+      assert.ok(!calls.some((call) => ["run", "create", "exec", "port"].includes(call[0])));
+    }
+  }
+
+  for (const { options, error } of cases) {
+    const { result, calls } = cli("oauth · openai", "refresh-network", [], options);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, error);
+    assert.ok(!calls.some((call) => call[0] === "create"));
+    assert.ok(!calls.some((call) => call[0] === "policy" && call[1] === "deny"));
+  }
+});
+
+test("管理ロック保持中かつホスト設定に問題がある場合でも専用プロファイルを照会・停止できる", (t) => {
+  const { cli, name, recordPath } = createCliFixture(t);
+  // 別の管理操作が実行中の状態を再現するため、CLI と同じファイル記述のロックを保持する。
+  const lock = openSync(join(dirname(recordPath), "lock"), "a", 0o600);
+  try {
+    execFileSync("/usr/bin/lockf", ["3"], { stdio: ["inherit", "inherit", "inherit", lock] });
+    for (const hostProxy of ["direct", "system"]) {
+      for (const command of ["status", "stop"]) {
+        const { result, calls } = cli("oauth · openai", command, [], { hostProxy });
+        assert.equal(result.status, 0, result.stderr);
+        assert.deepEqual(calls, [
+          ["inspect", name, "--format", "json"],
+          [command === "status" ? "inspect" : "stop", name],
+        ]);
+      }
+    }
+  } finally {
+    closeSync(lock);
+  }
 });

@@ -11,7 +11,7 @@ if (command === "ls") {
   console.log(
     {
       "ssh.agentForwardingEnabled": "false",
-      "proxy.sandbox": "direct",
+      "proxy.sandbox": process.env.TEST_HOST_PROXY ?? "direct",
       "secret.allowPlaintextHTTP": "none",
     }[key],
   );
@@ -24,7 +24,7 @@ if (command === "ls") {
         {
           host_path: process.env.TEST_PROJECT,
           container_target: process.env.TEST_PROJECT,
-          read_only: false,
+          read_only: Boolean(process.env.TEST_CHANGED_MOUNTS),
         },
       ],
       runtime_mounts: [],
@@ -38,7 +38,7 @@ if (command === "ls") {
     }),
   );
 } else if (command === "policy") {
-  console.log('{"rules":[]}');
+  console.log(process.env.TEST_CHANGED_POLICY ? '{"rules":["changed"]}' : '{"rules":[]}');
 } else if (command === "port" && action === "ls") {
   console.log("[]");
 } else if (command === "exec" && process.env.TEST_FAIL_GUEST) {

@@ -45,6 +45,37 @@ export function readSbx(args: string[]): string {
   return executeSbx(args, "pipe");
 }
 
+export type SandboxDetails = {
+  id?: string;
+  state?: string;
+  agent?: string;
+  host_mounts?: unknown;
+  runtime_mounts?: unknown;
+  mcp_mode?: string;
+  mcp_servers?: unknown;
+  kits?: string[];
+  auth_mode?: string;
+};
+
+/**
+ * sbx が返す sandbox の実際の構成を JSON として取得する。
+ */
+export function inspectSandbox(name: string): SandboxDetails {
+  return JSON.parse(readSbx(["inspect", name, "--format", "json"]));
+}
+
+/**
+ * 現在の sandbox が期待する識別子を持つことを確認して構成と状態を返す。
+ */
+export function inspectSandboxWithIdentity(name: string, expectedId: string): SandboxDetails {
+  const details = inspectSandbox(name);
+  // 同じ名前で外部から作り直された sandbox を管理対象と誤認しない。
+  if (!details.id || details.id !== expectedId) {
+    throw new Error(`Sandbox identity changed: ${name}`);
+  }
+  return details;
+}
+
 /**
  * sbx の JSON 出力で用いられる空の表現（省略・null・空配列）を判定する。
  */

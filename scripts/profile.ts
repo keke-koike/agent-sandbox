@@ -1,5 +1,9 @@
+import { execFileSync } from "node:child_process";
 import {
+  closeSync,
   existsSync,
+  mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
   renameSync,
@@ -8,11 +12,13 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { REPOSITORY, profileName } from "./project.ts";
+import { REPOSITORY, profileName, resolvePath, validateProject } from "./project.ts";
 import {
   checkOpenAiCredentialsOnly,
   checkSbx,
   createSandbox,
+  inspectSandbox,
+  inspectSandboxWithIdentity,
   isEmptyCollection,
   listSandboxNames,
   PRIVATE_NETWORKS,
@@ -20,43 +26,102 @@ import {
   runGuest,
   sbx,
 } from "./sbx.ts";
+import type { SandboxDetails } from "./sbx.ts";
 import { localNetworks } from "./network.ts";
+import { startSession } from "./session.ts";
 import { verifyNetwork } from "./verify-network.ts";
 
-export const PROFILE_DIRECTORY = join(REPOSITORY, ".profiles");
+const PROFILE_DIRECTORY = join(REPOSITORY, ".profiles");
 const CODEX_KIT =
   "docker.io/sbx/codex@sha256:b9de8fb8388d7d8bbf13b46274d3e1df3819fe0d1037d9b53a4d7a2f5cf83cab";
 
 // 作成時に確認した sandbox の識別子と通信設定をホスト側に保存する。
-export type Profile = {
+type Profile = {
   id: string;
   project: string;
   networks: string[];
   policy: unknown;
 };
-type SandboxDetails = {
-  id?: string;
-  state?: string;
-  agent?: string;
-  host_mounts?: unknown;
-  runtime_mounts?: unknown;
-  mcp_mode?: string;
-  mcp_servers?: unknown;
-  kits?: string[];
-  auth_mode?: string;
-};
+type LockedOperation =
+  | { command: "run" | "resume"; path: string; ports: number[] }
+  | { command: "prepare" | "refresh-network" | "cache-clear"; path: string }
+  | { command: "reset"; path: string; confirmed: boolean };
+
+/** 専用プロファイルに対して実行できる操作と、操作ごとに必要な入力。 */
+export type ProfileOperation =
+  | LockedOperation
+  | { command: "status"; path: string }
+  | { command: "stop"; path: string };
 
 /**
- * sbx が返す sandbox の実際の構成を JSON として取得する。
+ * 専用プロファイルの管理操作を実行する。
+ * 操作に必要な確認とロックを内部で行い、準備に成功した場合は専用プロファイル名を返す。
  */
-function inspect(name: string): SandboxDetails {
-  return JSON.parse(readSbx(["inspect", name, "--format", "json"]));
+export async function executeProfileOperation(
+  operation: ProfileOperation,
+): Promise<string | undefined> {
+  if (operation.command === "reset" && !operation.confirmed) {
+    throw new Error("Reset requires --yes");
+  }
+
+  mkdirSync(PROFILE_DIRECTORY, { recursive: true, mode: 0o700 });
+  const project = resolvePath(operation.path);
+  const name = profileName(project);
+
+  if (operation.command === "status" || operation.command === "stop") {
+    // 起動中のセッションを外部から確認・停止できるよう、この2操作はロックを取得しない。
+    inspectRegisteredProfile(name, project);
+    sbx([operation.command === "status" ? "inspect" : "stop", name]);
+    return;
+  }
+
+  // macOS の lockf は open file description をロックする。fd 3 として渡し、
+  // Codex セッションの終了まで親プロセスで開いたままにして管理操作を直列化する。
+  const lock = openSync(join(PROFILE_DIRECTORY, "lock"), "a", 0o600);
+  try {
+    execFileSync("/usr/bin/lockf", ["3"], { stdio: ["inherit", "inherit", "inherit", lock] });
+    return await executeLockedOperation(operation, project, name);
+  } finally {
+    closeSync(lock);
+  }
+}
+
+/**
+ * 管理ロックの下で、各操作の保護条件を検査してから専用プロファイルを操作する。
+ */
+async function executeLockedOperation(
+  operation: LockedOperation,
+  project: string,
+  name: string,
+): Promise<string | undefined> {
+  if (operation.command === "reset") {
+    resetProfile(name, project);
+    return;
+  }
+  if (operation.command === "refresh-network") {
+    await refreshNetwork(name, project);
+    return;
+  }
+
+  const { name: preparedName, record } = prepareProfile(project);
+  switch (operation.command) {
+    case "prepare":
+      sbx(["inspect", preparedName]);
+      return preparedName;
+    case "cache-clear":
+      clearCache(preparedName);
+      return;
+    case "run":
+    case "resume":
+      await startSession(preparedName, record, operation.command, operation.ports);
+      return;
+  }
 }
 
 /**
  * sandbox の共有範囲、エージェント、kit、MCP が専用プロファイルの想定する構成と一致するか検査する。
  */
-export function checkSandboxConfiguration(details: SandboxDetails, project: string): void {
+function checkSandboxConfiguration(details: SandboxDetails, project: string): void {
   const expectedMounts = [{ host_path: project, container_target: project, read_only: false }];
   // 共有先、追加マウント、実行エージェントと MCP の構成を登録時の条件に限定する。
   if (
@@ -76,7 +141,7 @@ export function checkSandboxConfiguration(details: SandboxDetails, project: stri
 /**
  * VM の起動前に、ホスト側の通信・SSH・認証情報の設定が許可条件を満たすことを確認する。
  */
-export function checkHostSettings(): void {
+function checkHostSettings(): void {
   checkSbx();
   if (readSbx(["settings", "get", "proxy.sandbox"]) !== "direct") {
     throw new Error("Sandbox upstream proxy must be configured as direct");
@@ -99,20 +164,24 @@ function loadProfile(name: string): Profile {
 }
 
 /**
- * 保存済みの専用プロファイルを読み、要求された許可プロジェクトに対応していることを確認する。
+ * 保存された許可プロジェクトのパスと sandbox の識別子を照合し、登録情報と現在の構成を返す。
  */
-export function loadRegisteredProfile(name: string, project: string): Profile {
+function inspectRegisteredProfile(
+  name: string,
+  project: string,
+): { record: Profile; details: SandboxDetails } {
   const record = loadProfile(name);
   if (record.project !== project) {
     throw new Error("Registered project path differs");
   }
-  return record;
+  return { record, details: inspectSandboxWithIdentity(name, record.id) };
 }
 
 /**
- * 識別子の確認と削除の承認が済んだ sandbox を削除し、対応する登録ファイルを消去する。
+ * 登録済みの識別子を照合し、削除の承認が済んだ sandbox と登録ファイルを削除する。
  */
-export function resetProfile(name: string): void {
+function resetProfile(name: string, project: string): void {
+  inspectRegisteredProfile(name, project);
   sbx(["rm", "--force", name]);
   unlinkSync(recordPath(name));
 }
@@ -128,18 +197,6 @@ function saveProfile(name: string, record: Profile): void {
 }
 
 /**
- * 現在の sandbox が登録時と同一の実体であることを確認して、構成と状態を返す。
- */
-export function inspectRegisteredSandbox(name: string, record: Profile): SandboxDetails {
-  const details = inspect(name);
-  // 同じ名前で外部から作り直された sandbox を管理対象と誤認しない。
-  if (!details.id || details.id !== record.id) {
-    throw new Error(`Sandbox identity changed: ${name}`);
-  }
-  return details;
-}
-
-/**
  * 他の登録済み専用プロファイルを停止し、管理対象の VM が同時に動作しないようにする。
  */
 function stopOtherProfiles(name: string): void {
@@ -150,7 +207,7 @@ function stopOtherProfiles(name: string): void {
     }
     const otherName = file.slice(0, -".json".length);
     if (otherName !== name && existing.has(otherName)) {
-      const details = inspectRegisteredSandbox(otherName, loadProfile(otherName));
+      const details = inspectSandboxWithIdentity(otherName, loadProfile(otherName).id);
       if (details.state !== "stopped") {
         sbx(["stop", otherName]);
       }
@@ -165,7 +222,7 @@ function currentPolicy(name: string): unknown {
 /**
  * 現在の通信ポリシーを保存済みの内容と比較し、管理外の変更があれば操作を中止する。
  */
-export function verifyCurrentPolicy(name: string, record: Profile): void {
+function verifyCurrentPolicy(name: string, record: Profile): void {
   if (!isDeepStrictEqual(currentPolicy(name), record.policy)) {
     throw new Error("Sandbox policy changed; revalidate before starting");
   }
@@ -174,21 +231,24 @@ export function verifyCurrentPolicy(name: string, record: Profile): void {
 /**
  * 許可プロジェクトの専用プロファイルを準備する。登録済みなら再検査し、未登録なら新規作成する。
  */
-export function prepareProfile(project: string): { name: string; record: Profile } {
+function prepareProfile(path: string): { name: string; record: Profile } {
+  checkHostSettings();
+  const project = validateProject(path);
   const name = profileName(project);
   stopOtherProfiles(name);
-  if (existsSync(recordPath(name))) {
-    return { name, record: prepareExistingProfile(name, project) };
-  }
-  return { name, record: createProfile(name, project) };
+  const record = existsSync(recordPath(name))
+    ? prepareExistingProfile(name, project)
+    : createProfile(name, project);
+  verifyCurrentPolicy(name, record);
+  return { name, record };
 }
 
 /**
  * 既存の sandbox の識別子、共有範囲、通信ポリシー、接続ネットワークを照合し、停止状態にする。
  */
 function prepareExistingProfile(name: string, project: string): Profile {
-  const record = loadRegisteredProfile(name, project);
-  checkSandboxConfiguration(inspectRegisteredSandbox(name, record), project);
+  const { record, details } = inspectRegisteredProfile(name, project);
+  checkSandboxConfiguration(details, project);
   sbx(["stop", name]);
   verifyCurrentPolicy(name, record);
   if (!isDeepStrictEqual(localNetworks(), record.networks)) {
@@ -211,7 +271,7 @@ function createProfile(name: string, project: string): Profile {
   // VM を作成する時点でホスト側のネットワークを拒否しておく。
   createSandbox(name, CODEX_KIT, project, deniedNetworks);
   try {
-    const details = inspect(name);
+    const details = inspectSandbox(name);
     checkSandboxConfiguration(details, project);
     if (!details.id) {
       throw new Error("Sandbox identity is missing");
@@ -235,7 +295,11 @@ function createProfile(name: string, project: string): Profile {
 /**
  * ホストの接続ネットワークを再検証し、必要な拒否ルールと専用プロファイルの記録を更新する。
  */
-export async function refreshNetwork(name: string, record: Profile): Promise<void> {
+async function refreshNetwork(name: string, project: string): Promise<void> {
+  const { record, details } = inspectRegisteredProfile(name, project);
+  checkHostSettings();
+  validateProject(project);
+  checkSandboxConfiguration(details, project);
   sbx(["stop", name]);
   verifyCurrentPolicy(name, record);
   stopOtherProfiles(name);
@@ -254,4 +318,15 @@ export async function refreshNetwork(name: string, record: Profile): Promise<voi
   record.networks = networks;
   record.policy = currentPolicy(name);
   saveProfile(name, record);
+}
+
+/**
+ * 専用プロファイルのパッケージキャッシュを削除し、処理結果にかかわらず VM を停止する。
+ */
+function clearCache(name: string): void {
+  try {
+    runGuest(name, 'npm cache clean --force; rm -rf -- "$HOME/.cache/pip"');
+  } finally {
+    sbx(["stop", name]);
+  }
 }
