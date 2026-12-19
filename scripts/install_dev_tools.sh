@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run inside the dedicated sbx VM, never on the Mac host.
+# Mac 本体で誤って実行した場合に、ホストの開発環境を書き換えないようにする。
 set -eu
 test "${IS_SANDBOX:-}" = true || test "${IS_SANDBOX:-}" = 1 || {
     echo 'This script must run inside Docker Sandboxes.' >&2
@@ -26,11 +26,13 @@ if ! command -v node >/dev/null || [ "$(node --version)" != "$node_version" ]; t
     base="https://nodejs.org/dist/$node_version"
     curl -fsSL "$base/$archive" -o "$download/$archive"
     curl -fsSL "$base/SHASUMS256.txt" -o "$download/SHASUMS256.txt"
+    # 対象アーカイブの SHA-256 を照合してから展開する。
     (
         cd "$download"
         awk -v name="$archive" '$2 == name {print; found=1} END {if (!found) exit 1}' SHASUMS256.txt |
             sha256sum -c -
     )
+    # バージョンごとに配置し、通常のコマンド名から固定バージョンを参照できるようにする。
     sudo -n mkdir -p "/opt/node-$node_version"
     sudo -n tar -xJf "$download/$archive" --strip-components=1 -C "/opt/node-$node_version"
     for binary in node npm npx; do

@@ -4,7 +4,9 @@ const args = process.argv.slice(3);
 const [command, action, key] = args;
 fs.appendFileSync(process.env.TEST_LOG, JSON.stringify(args) + "\n");
 if (command === "ls") {
-  console.log(process.env.TEST_NAME);
+  if (!process.env.TEST_UNREGISTERED) {
+    console.log(process.env.TEST_NAME);
+  }
 } else if (command === "settings") {
   console.log(
     {
@@ -39,6 +41,8 @@ if (command === "ls") {
   console.log('{"rules":[]}');
 } else if (command === "port" && action === "ls") {
   console.log("[]");
+} else if (command === "exec" && process.env.TEST_FAIL_GUEST) {
+  process.exitCode = 1;
 } else if (command === "run" && process.env.TEST_NETWORK_CHANGE) {
   fs.writeFileSync(process.env.TEST_NETWORK_CHANGE, "changed");
   setInterval(() => {}, 1000);

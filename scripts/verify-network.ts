@@ -7,10 +7,23 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
 import { Address4 } from "ip-address";
-import { checkSbx, guest, guestArgs, names, PRIVATE_NETWORKS, sbx, spawnSbx } from "./sbx.ts";
+import {
+  checkSbx,
+  createSandbox,
+  runGuest,
+  guestCommandArgs,
+  listSandboxNames,
+  PRIVATE_NETWORKS,
+  readSbx,
+  sbx,
+  spawnSbx,
+} from "./sbx.ts";
 import { resolvePath } from "./project.ts";
 
-async function routedAddress(family: "udp4" | "udp6", destination: string): Promise<string> {
+/**
+ * UDP の connect で OS が選択した送信元 IP を取得する。パケットは送信しない。
+ */
+async function localAddressForRoute(family: "udp4" | "udp6", destination: string): Promise<string> {
   const socket = createSocket(family);
   try {
     await new Promise<void>((resolve, reject) => {
@@ -23,7 +36,10 @@ async function routedAddress(family: "udp4" | "udp6", destination: string): Prom
   }
 }
 
-async function hostService(
+/**
+ * ホスト上に固有の応答を返す HTTP サービスを起動し、OS が割り当てたポートを返す。
+ */
+async function startHostTestService(
   marker: string,
   address: string,
 ): Promise<{ server: Server; port: number }> {
@@ -37,6 +53,9 @@ async function hostService(
   return { server, port: bound.port };
 }
 
+/**
+ * ホスト側から検証用 HTTP サービスの応答を取得する。接続失敗やタイムアウトを検出する。
+ */
 async function readHttp(url: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const request = get(url, { agent: false, timeout: 5000 }, (response) => {
@@ -58,66 +77,88 @@ async function readHttp(url: string): Promise<string> {
   });
 }
 
-async function asyncGuest(
+/**
+ * VM 内で通信検証用のシェル処理を実行し、失敗や中断を呼び出し元へ伝える。
+ */
+async function runGuestProbe(
   signal: AbortSignal,
   name: string,
   script: string,
   ...args: string[]
 ): Promise<void> {
-  const child = spawnSbx(guestArgs(name, script, ...args), signal);
+  const child = spawnSbx(guestCommandArgs(name, script, ...args), signal);
   const [status, exitSignal] = await once(child, "exit");
   if (status !== 0) {
     throw new Error(`Network probe failed: ${exitSignal ?? status}`);
   }
 }
 
+/**
+ * 使い捨て VM でホストへの接続可否を検査する。拒否ルールの適用前後と公開レジストリへの接続を確認する。
+ */
 async function verifyHostAccess(signal: AbortSignal, name: string, marker: string): Promise<void> {
   const servers: Server[] = [];
   try {
-    const loopback = await hostService(marker, "127.0.0.1");
+    // 検証ごとに固有の応答を返す HTTP サービスを起動し、実際に接続できたか判定する。
+    const loopback = await startHostTestService(marker, "127.0.0.1");
     servers.push(loopback.server);
-    const hostIp = await routedAddress("udp4", "192.0.2.1");
-    const lan = await hostService(marker, hostIp);
+    const hostIp = await localAddressForRoute("udp4", "192.0.2.1");
+    const lan = await startHostTestService(marker, hostIp);
     servers.push(lan.server);
-    const urls = [`http://${hostIp}:${lan.port}/`];
-    const rules = [`${hostIp}/32`];
+    const lanUrls = [`http://${hostIp}:${lan.port}/`];
+    const hostAddressRules = [`${hostIp}/32`];
     let ipv6: string | undefined;
     try {
-      ipv6 = await routedAddress("udp6", "2001:db8::1");
+      ipv6 = await localAddressForRoute("udp6", "2001:db8::1");
     } catch {
       console.log("IPv6 host route unavailable; global IPv6 host access unverified");
     }
     if (ipv6) {
-      const service = await hostService(marker, ipv6);
+      const service = await startHostTestService(marker, ipv6);
       servers.push(service.server);
-      urls.push(`http://[${ipv6}]:${service.port}/`);
-      rules.push(`${ipv6}/128`);
+      lanUrls.push(`http://[${ipv6}]:${service.port}/`);
+      hostAddressRules.push(`${ipv6}/128`);
     }
-    for (const url of urls) {
+    // ホスト側から応答を確認し、サービス自体の障害による誤判定を防ぐ。
+    for (const url of lanUrls) {
       if ((await readHttp(url)) !== marker) {
         throw new Error("Host LAN test service is unavailable");
       }
     }
-    const url = `http://host.docker.internal:${loopback.port}/`;
+    const hostAliasUrl = `http://host.docker.internal:${loopback.port}/`;
+    // 拒否ルールの適用前に VM からホストに到達できることを確認する。
     sbx(["policy", "allow", "network", "--sandbox", name, "--protocol", "tcp,udp", "**"]);
-    await asyncGuest(signal, name, 'test "$(curl -fsS --max-time 10 "$1")" = "$2"', url, marker);
-    const records = sbx(
-      ["exec", "--no-progress", name, "getent", "ahostsv4", "host.docker.internal"],
-      true,
+    await runGuestProbe(
+      signal,
+      name,
+      'test "$(curl -fsS --max-time 10 "$1")" = "$2"',
+      hostAliasUrl,
+      marker,
     );
-    if (!records) {
+    const addressRecords = readSbx([
+      "exec",
+      "--no-progress",
+      name,
+      "getent",
+      "ahostsv4",
+      "host.docker.internal",
+    ]);
+    if (!addressRecords) {
       throw new Error("Cannot resolve the synthetic host address");
     }
-    const syntheticIp = new Address4(records.split(/\s+/)[0]).correctForm();
+    // ホスト名の拒否に加え、名前解決で得た合成 IP への直接接続も拒否する。
+    const syntheticIp = new Address4(addressRecords.split(/\s+/)[0]).correctForm();
     sbx([
       "policy",
       "deny",
       "network",
       "--sandbox",
       name,
-      [...PRIVATE_NETWORKS, ...rules, `${syntheticIp}/32`].join(","),
+      [...PRIVATE_NETWORKS, ...hostAddressRules, `${syntheticIp}/32`].join(","),
     ]);
-    await asyncGuest(
+    // 通常の curl とプロキシを迂回する curl の両方で拒否を確認する。
+    // 公開レジストリへの接続も確認し、全通信の失敗を隔離成功と誤判定しない。
+    await runGuestProbe(
       signal,
       name,
       `
@@ -129,12 +170,12 @@ async function verifyHostAccess(signal: AbortSignal, name: string, marker: strin
       curl -fsS --max-time 20 https://registry.npmjs.org/typescript >/dev/null
       curl -fsS --max-time 20 https://pypi.org/pypi/pip/json >/dev/null
     `,
-      url,
+      hostAliasUrl,
       `http://127.0.0.1:${loopback.port}/`,
       `http://${syntheticIp}:${loopback.port}/`,
       `http://[::ffff:${syntheticIp}]:${loopback.port}/`,
       `http://[::1]:${loopback.port}/`,
-      ...urls,
+      ...lanUrls,
     );
     console.log("PASS: host control, denied HTTP paths, public registries");
   } finally {
@@ -144,20 +185,23 @@ async function verifyHostAccess(signal: AbortSignal, name: string, marker: strin
   }
 }
 
+/**
+ * 接続先 VM に検証用サービスを起動し、接続元 VM からの通信が拒否されることを確認する。
+ */
 async function verifyOtherVm(
   signal: AbortSignal,
-  source: string,
-  target: string,
+  sourceName: string,
+  targetName: string,
   workspace: string,
   marker: string,
 ): Promise<void> {
   writeFileSync(join(workspace, "fixture.txt"), marker);
   const port = "18765";
-  // The shell kit supplies Python; use its standard HTTP server as a disposable guest service.
+  // 接続先 VM では shell kit に含まれる Python で検証用 HTTP サービスを起動する。
   const server = spawnSbx([
     "exec",
     "--no-progress",
-    target,
+    targetName,
     "python3",
     "-m",
     "http.server",
@@ -168,12 +212,13 @@ async function verifyOtherVm(
     workspace,
   ]);
   const completion = once(server, "exit");
-  // Observe a spawn failure immediately, even while the positive control runs.
+  // サービス起動失敗が後で await される前に未処理の Promise rejection になるのを防ぐ。
   completion.catch(() => {});
   try {
-    await asyncGuest(
+    // 接続先 VM 内部でサービスの応答を確認してから、接続元 VM で拒否を検証する。
+    await runGuestProbe(
       signal,
-      target,
+      targetName,
       `
       for i in 1 2 3 4 5 6 7 8 9 10; do
         if test "$(curl -fsS --max-time 2 "$1" 2>/dev/null)" = "$2"; then exit 0; fi
@@ -184,20 +229,21 @@ async function verifyOtherVm(
       `http://127.0.0.1:${port}/fixture.txt`,
       marker,
     );
-    const address = sbx(
-      [
-        "exec",
-        target,
-        "python3",
-        "-c",
-        "import socket; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.connect(('192.0.2.1',9)); print(s.getsockname()[0])",
-      ],
-      true,
-    );
+    const address = readSbx([
+      "exec",
+      targetName,
+      "python3",
+      "-c",
+      `import socket
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    sock.connect(("192.0.2.1", 9))
+    print(sock.getsockname()[0])
+`,
+    ]);
     const ip = new Address4(address).correctForm();
-    await asyncGuest(
+    await runGuestProbe(
       signal,
-      source,
+      sourceName,
       `
       if curl -fsS --max-time 5 "$1" >/dev/null; then exit 1; fi
       if curl --noproxy '*' -fsS --max-time 5 "$1" >/dev/null; then exit 1; fi
@@ -216,29 +262,18 @@ async function verifyOtherVm(
   }
 }
 
-async function disposable(
+/**
+ * 通信検証用の使い捨て sandbox を作成して処理を実行し、終了時に必ず削除を試みる。
+ */
+async function withDisposableSandbox(
   name: string,
   workspace: string,
   action: () => Promise<void>,
 ): Promise<void> {
-  if (names().has(name)) {
+  if (listSandboxNames().has(name)) {
     throw new Error(`Sandbox already exists: ${name}`);
   }
-  sbx([
-    "create",
-    "--name",
-    name,
-    "--cpus",
-    "2",
-    "--memory",
-    "4g",
-    "--skills",
-    "off",
-    "--static-mcp",
-    "none",
-    "shell",
-    workspace,
-  ]);
+  createSandbox(name, "shell", workspace);
   try {
     await action();
   } finally {
@@ -246,32 +281,37 @@ async function disposable(
   }
 }
 
+/**
+ * 独立した検証用 VM を準備し、ホストおよび別 VM への接続拒否を検証する。
+ * 終了や中断時には検証用の VM と一時ディレクトリを片付ける。
+ */
 export async function verifyNetwork(): Promise<void> {
   checkSbx();
   const nonce = randomUUID().replaceAll("-", "");
-  const first = resolvePath(mkdtempSync(join(tmpdir(), "agent-network-probe-")));
-  const second = resolvePath(mkdtempSync(join(tmpdir(), "agent-network-probe-")));
+  const sourceWorkspace = resolvePath(mkdtempSync(join(tmpdir(), "agent-network-probe-")));
+  const targetWorkspace = resolvePath(mkdtempSync(join(tmpdir(), "agent-network-probe-")));
   const controller = new AbortController();
   const interrupt = () => controller.abort(new Error("Network verification interrupted"));
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", interrupt);
-  const name = `agent-probe-${nonce}-a`;
-  const other = `agent-probe-${nonce}-b`;
+  const sourceName = `agent-probe-${nonce}-a`;
+  const targetName = `agent-probe-${nonce}-b`;
   try {
-    await disposable(name, first, async () => {
-      guest(name, 'test -z "${SSH_AUTH_SOCK:-}"');
-      await verifyHostAccess(controller.signal, name, nonce);
+    await withDisposableSandbox(sourceName, sourceWorkspace, async () => {
+      runGuest(sourceName, 'test -z "${SSH_AUTH_SOCK:-}"');
+      await verifyHostAccess(controller.signal, sourceName, nonce);
       controller.signal.throwIfAborted();
-      sbx(["stop", name]);
-      await disposable(other, second, () =>
-        verifyOtherVm(controller.signal, name, other, second, nonce),
+      // 接続元 VM の拒否ルールを保持したまま一度停止し、別 VM の作成後に検証を続ける。
+      sbx(["stop", sourceName]);
+      await withDisposableSandbox(targetName, targetWorkspace, () =>
+        verifyOtherVm(controller.signal, sourceName, targetName, targetWorkspace, nonce),
       );
     });
     controller.signal.throwIfAborted();
   } finally {
     process.off("SIGINT", interrupt);
     process.off("SIGTERM", interrupt);
-    rmSync(first, { recursive: true, force: true });
-    rmSync(second, { recursive: true, force: true });
+    rmSync(sourceWorkspace, { recursive: true, force: true });
+    rmSync(targetWorkspace, { recursive: true, force: true });
   }
 }
