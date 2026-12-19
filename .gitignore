@@ -1,1 +1,7 @@
 /projects/
+/.profiles/
+node_modules/
+.env
+.env.*
+.npmrc
+.DS_Store

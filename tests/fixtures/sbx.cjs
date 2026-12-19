@@ -1,0 +1,45 @@
+#!/usr/bin/env node
+const fs = require("node:fs");
+const args = process.argv.slice(3);
+const [command, action, key] = args;
+fs.appendFileSync(process.env.TEST_LOG, JSON.stringify(args) + "\n");
+if (command === "ls") {
+  console.log(process.env.TEST_NAME);
+} else if (command === "settings") {
+  console.log(
+    {
+      "ssh.agentForwardingEnabled": "false",
+      "proxy.sandbox": "direct",
+      "secret.allowPlaintextHTTP": "none",
+    }[key],
+  );
+} else if (command === "inspect") {
+  console.log(
+    JSON.stringify({
+      id: "fixture-id",
+      agent: "codex",
+      host_mounts: [
+        {
+          host_path: process.env.TEST_PROJECT,
+          container_target: process.env.TEST_PROJECT,
+          read_only: false,
+        },
+      ],
+      runtime_mounts: [],
+      mcp_mode: "static",
+      mcp_servers: [],
+      kits: [
+        "docker.io/sbx/codex@sha256:b9de8fb8388d7d8bbf13b46274d3e1df3819fe0d1037d9b53a4d7a2f5cf83cab",
+      ],
+      auth_mode: process.env.TEST_AUTH,
+      state: "stopped",
+    }),
+  );
+} else if (command === "policy") {
+  console.log('{"rules":[]}');
+} else if (command === "port" && action === "ls") {
+  console.log("[]");
+} else if (command === "run" && process.env.TEST_NETWORK_CHANGE) {
+  fs.writeFileSync(process.env.TEST_NETWORK_CHANGE, "changed");
+  setInterval(() => {}, 1000);
+}
