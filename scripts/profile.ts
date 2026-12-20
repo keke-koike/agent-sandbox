@@ -19,7 +19,7 @@ import {
   prepareWorkspace,
 } from "./workspace.ts";
 import {
-  checkOpenAiCredentialsOnly,
+  checkAllowedCredentials,
   checkSbx,
   createSandbox,
   inspectSandbox,
@@ -34,7 +34,6 @@ import {
 import type { SandboxDetails } from "./sbx.ts";
 import { localNetworks } from "./network.ts";
 import { startSession } from "./session.ts";
-import { validateRepository } from "./git-protocol.ts";
 import { verifyNetwork } from "./verify-network.ts";
 
 const PROFILE_RECORD_PATH = join(PROFILE_DIRECTORY, `${SANDBOX_NAME}.json`);
@@ -51,8 +50,7 @@ type Profile = {
 };
 type LockedOperation =
   | { command: "run" | "resume"; ports: number[] }
-  | { command: "prepare" | "refresh-network" | "cache-clear" | "git-list" }
-  | { command: "git-allow" | "git-revoke"; repository: string }
+  | { command: "prepare" | "refresh-network" | "cache-clear" }
   | { command: "reset"; confirmed: boolean };
 
 export type ProfileOperation = LockedOperation | { command: "status" } | { command: "stop" };
@@ -92,14 +90,6 @@ export async function executeProfileOperation(
  * 管理ロックの下で、各操作の保護条件を検査してから共通 VM を操作する。
  */
 async function executeLockedOperation(operation: LockedOperation): Promise<string | undefined> {
-  if (operation.command === "git-list") {
-    printGitRepositories();
-    return;
-  }
-  if (operation.command === "git-allow" || operation.command === "git-revoke") {
-    changeGitRepositories(operation.command, operation.repository);
-    return;
-  }
   if (operation.command === "reset") {
     resetProfile();
     return;
@@ -119,11 +109,7 @@ async function executeLockedOperation(operation: LockedOperation): Promise<strin
       return;
     case "run":
     case "resume":
-      await startSession(
-        { ...record, gitRepositories: loadGitRepositories() },
-        operation.command,
-        operation.ports,
-      );
+      await startSession(record, operation.command, operation.ports);
       return;
   }
 }
@@ -161,8 +147,9 @@ function checkHostSettings(): void {
   if (readSbx(["settings", "get", "secret.allowPlaintextHTTP"]) !== "none") {
     throw new Error("Plaintext credential injection must be disabled");
   }
-  checkOpenAiCredentialsOnly(
+  checkAllowedCredentials(
     ["secret", "ls", "--global", "-q"],
+    ["openai"],
     "Shared credentials other than OpenAI require separate review",
   );
 }
@@ -190,39 +177,6 @@ function saveRecord(path: string, record: unknown): void {
   const temporary = path + ".tmp";
   writeFileSync(temporary, JSON.stringify(record, null, 2) + "\n", { mode: 0o600 });
   renameSync(temporary, path);
-}
-
-const GIT_REPOSITORIES_PATH = join(PROFILE_DIRECTORY, "git-repositories.json");
-
-function loadGitRepositories(): string[] {
-  if (!existsSync(GIT_REPOSITORIES_PATH)) {
-    return [];
-  }
-  const repositories: unknown = JSON.parse(readFileSync(GIT_REPOSITORIES_PATH, "utf8"));
-  if (
-    !Array.isArray(repositories) ||
-    repositories.some((repository) => typeof repository !== "string")
-  ) {
-    throw new Error("Invalid Git repository allowlist");
-  }
-  return [...new Set(repositories.map(validateRepository))].sort();
-}
-
-function changeGitRepositories(command: "git-allow" | "git-revoke", input: string): void {
-  const repository = validateRepository(input);
-  const repositories = new Set(loadGitRepositories());
-  if (command === "git-allow") {
-    repositories.add(repository);
-  } else {
-    repositories.delete(repository);
-  }
-  saveRecord(GIT_REPOSITORIES_PATH, [...repositories].sort());
-}
-
-function printGitRepositories(): void {
-  for (const repository of loadGitRepositories()) {
-    console.log(`Allowed: ${repository}`);
-  }
 }
 
 function currentPolicy(): unknown {

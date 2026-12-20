@@ -12,9 +12,6 @@ const COMMAND_OPTIONS = {
   reset: " --yes",
   "refresh-network": "",
   "cache-clear": "",
-  "git-allow": " OWNER/REPO",
-  "git-revoke": " OWNER/REPO",
-  "git-list": "",
 } satisfies Record<Command, string>;
 const COMMANDS = Object.keys(COMMAND_OPTIONS);
 
@@ -34,7 +31,7 @@ function usage(command?: Command): void {
 }
 
 /**
- * CLI 引数を解釈し、各操作に固有のオプション、許可リポジトリ、公開ポートを検証する。
+ * CLI 引数を解釈し、各操作に固有のオプションと公開ポートを検証する。
  * ヘルプ表示時は管理操作を実行しないよう undefined を返す。
  */
 function parseCommand(args: string[]): ProfileOperation | undefined {
@@ -59,12 +56,6 @@ function parseCommand(args: string[]): ProfileOperation | undefined {
   if (values.help) {
     usage(command);
     return;
-  }
-  if (command === "git-allow" || command === "git-revoke") {
-    if (positionals.length !== 1) {
-      throw new Error("Specify exactly one GitHub repository as OWNER/REPO");
-    }
-    return { command, repository: positionals[0] };
   }
   if (positionals.length) {
     throw new Error("Unexpected positional arguments");

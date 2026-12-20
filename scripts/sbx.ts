@@ -95,14 +95,6 @@ export function spawnSbx(args: string[], signal?: AbortSignal): ChildProcess {
   });
 }
 
-/** VM 内の Git クライアントとホストの代行役を標準入出力でつなぐ。 */
-export function spawnSbxPipe(args: string[]) {
-  return spawn("sbx", ["--no-input", ...args], {
-    env: sbxEnvironment,
-    stdio: "pipe",
-  });
-}
-
 /**
  * VM 内でシェルスクリプトを実行するための sbx 引数を組み立てる。
  */
@@ -167,11 +159,16 @@ export function createSandbox(
 }
 
 /**
- * 指定範囲の認証情報の名前を確認し、別途検証が必要な OpenAI 以外の認証情報があれば拒否する。
+ * 指定範囲の認証情報の名前を確認し、許可されていないものがあれば拒否する。
  */
-export function checkOpenAiCredentialsOnly(args: string[], message: string): void {
+export function checkAllowedCredentials(
+  args: string[],
+  allowed: readonly string[],
+  message: string,
+): string[] {
   const secrets = readSbx(args).split(/\r?\n/).filter(Boolean);
-  if (secrets.some((secret) => secret !== "openai")) {
+  if (secrets.some((secret) => !allowed.includes(secret))) {
     throw new Error(message);
   }
+  return secrets;
 }
