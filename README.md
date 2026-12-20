@@ -111,6 +111,8 @@ npm run lint
 
 2026-12-19 に旧専用プロファイル構成を sbx v0.57.0 で実機検証した。詳細な検証記録は Git 履歴の `54fc3d1:.scratch/sbx-agent-sandbox/verification.md` を参照できる。
 
+2026-12-20 に共通 VM への移行、Codex の起動・会話再開、ホストとのファイル同期、localhost プレビューとその解除、ホスト及び別 VM への通信制限を sbx v0.57.0 で実機検証した。実際の GitHub リポジトリへの認証付き push は共通 VM で未検証。
+
 ## 認証付き Git
 
 Mac で利用できる GitHub の SSH 認証を使い、明示的に許可したリポジトリへ push できる。許可先は VM から独立したホストのリストとして管理する。
