@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import { isDeepStrictEqual } from "node:util";
 import { localNetworks } from "./network.ts";
+import { previewMapping, stopWithPreviews, withPortLock } from "./ports.ts";
 import { SANDBOX_NAME, WORKSPACE_DIRECTORY } from "./workspace.ts";
 import {
   checkAllowedCredentials,
@@ -34,7 +35,6 @@ export async function startSession(
   if (!isEmptyCollection(JSON.parse(readSbx(["port", "ls", name, "--json"])))) {
     throw new Error("Existing port mappings must be reviewed and removed before launch");
   }
-  const publishedMappings: string[] = [];
   let child: ReturnType<typeof spawnSbx> | undefined;
   const sessionAbort = new AbortController();
   let monitor: ReturnType<typeof setInterval> | undefined;
@@ -63,10 +63,7 @@ export async function startSession(
       }, 1000);
     });
     for (const port of ports) {
-      // プレビュー先を Mac のループバックに限定し、作成に成功したものだけ解除対象にする。
-      const mapping = `127.0.0.1:${port}:${port}/tcp4`;
-      sbx(["port", "publish", name, mapping]);
-      publishedMappings.push(mapping);
+      withPortLock(() => sbx(["port", "publish", name, previewMapping(port)]));
     }
     const args = ["run", "--name", name, "--workdir", WORKSPACE_DIRECTORY];
     if (secrets.includes("github")) {
@@ -117,16 +114,13 @@ export async function startSession(
       if (child && child.exitCode === null && child.signalCode === null) {
         child.kill();
       }
-      for (const mapping of publishedMappings) {
-        sbx(["port", "unpublish", name, mapping]);
-      }
+      withPortLock(() => {
+        inspectSandboxWithIdentity(name, record.id);
+        stopWithPreviews();
+      });
     } finally {
-      try {
-        sbx(["stop", name]);
-      } finally {
-        process.off("SIGINT", interrupt);
-        process.off("SIGTERM", interrupt);
-      }
+      process.off("SIGINT", interrupt);
+      process.off("SIGTERM", interrupt);
     }
   }
 }

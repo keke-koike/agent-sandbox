@@ -31,6 +31,7 @@ function createCliFixture(t: TestContext) {
   const project = join(repository, "workspace");
   const bin = join(directory, "bin");
   const log = join(directory, "log");
+  const portState = join(directory, "ports.json");
   const changedNetwork = join(directory, "network-changed");
   const preload = join(directory, "network-fixture.mjs");
   for (const path of [repository, project, bin, join(repository, ".profiles")]) {
@@ -79,15 +80,21 @@ syncBuiltinESMExports();
       sandboxSecrets?: string[];
       changeNetworkDuringSetup?: boolean;
       legacy?: boolean;
+      running?: boolean;
+      runtimePort?: number;
     } = {},
   ) {
     writeFileSync(log, "");
+    writeFileSync(portState, "[]");
     rmSync(changedNetwork, { force: true });
     const result = spawnSync(join(repository, "sandbox.sh"), [command, ...args], {
       env: {
         ...process.env,
         PATH: `${bin}:${process.env.PATH}`,
         TEST_LOG: log,
+        TEST_PORT_STATE: portState,
+        TEST_RUNNING: options.running ? "1" : "",
+        TEST_RUNTIME_PORT: String(options.runtimePort ?? ""),
         TEST_NAME: name,
         TEST_PROJECT: project,
         TEST_AUTH: auth,
@@ -116,6 +123,66 @@ syncBuiltinESMExports();
   }
   return { cli, name, recordPath, project };
 }
+
+test("起動中の共通 VM のポートを Mac のループバックに公開・解除できる", (t) => {
+  const { cli, name } = createCliFixture(t);
+  for (const port of ["5173", "8080"]) {
+    const published = cli("oauth · openai", "publish", [port], { running: true });
+    assert.equal(published.result.status, 0, published.result.stderr);
+    assert.ok(
+      published.calls.some(
+        (call) =>
+          JSON.stringify(call) ===
+          JSON.stringify(["port", "publish", name, `127.0.0.1:${port}:${port}/tcp4`]),
+      ),
+    );
+    assert.match(published.result.stdout, new RegExp(`http://127\\.0\\.0\\.1:${port}`));
+
+    const released = cli("oauth · openai", "unpublish", [port]);
+    assert.equal(released.result.status, 0, released.result.stderr);
+    assert.ok(
+      released.calls.some(
+        (call) =>
+          JSON.stringify(call) ===
+          JSON.stringify(["port", "unpublish", name, `127.0.0.1:${port}:${port}/tcp4`]),
+      ),
+    );
+  }
+});
+
+test("停止中の公開と不正なポート指定を拒否する", (t) => {
+  const { cli } = createCliFixture(t);
+  const stopped = cli("oauth · openai", "publish", ["5173"]);
+  assert.equal(stopped.result.status, 1);
+  assert.match(stopped.result.stderr, /must be running/);
+  assert.ok(!stopped.calls.some((call) => call[0] === "port"));
+  for (const command of ["publish", "unpublish"]) {
+    for (const arguments_ of [[], ["0"], ["65536"], ["0.0.0.0:5173"], ["5173", "8080"]]) {
+      const denied = cli("oauth · openai", command, arguments_, { running: true });
+      assert.equal(denied.result.status, 1);
+      assert.deepEqual(denied.calls, []);
+    }
+  }
+});
+
+test("run と resume の終了時に利用者が追加した公開ポートも解除する", (t) => {
+  const { cli, name } = createCliFixture(t);
+  for (const command of ["run", "resume"]) {
+    const { result, calls } = cli("oauth · openai", command, ["--port", "3000"], {
+      runtimePort: 5173,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(
+      calls.some(
+        (call) =>
+          call[0] === "port" &&
+          call[1] === "unpublish" &&
+          call.includes("127.0.0.1:5173:5173/tcp4"),
+      ),
+    );
+    assert.deepEqual(calls.at(-1), ["stop", name]);
+  }
+});
 
 test("OAuth 未設定時の起動を拒否し、セッション終了時やネットワーク変更時にポートを解除して VM を停止する", (t) => {
   const { cli, name, project } = createCliFixture(t);
@@ -231,6 +298,8 @@ test("登録情報のプロジェクトパスまたは識別子が一致しな�
     "resume",
     "status",
     "stop",
+    "publish",
+    "unpublish",
     "reset",
     "refresh-network",
     "cache-clear",
@@ -242,7 +311,11 @@ test("登録情報のプロジェクトパスまたは識別子が一致しな�
       const { result, calls } = cli(
         "oauth · openai",
         command,
-        command === "reset" ? ["--yes"] : [],
+        command === "reset"
+          ? ["--yes"]
+          : ["publish", "unpublish"].includes(command)
+            ? ["5173"]
+            : [],
       );
       assert.equal(result.status, 1, command);
       assert.match(result.stderr, error, command);
@@ -339,6 +412,7 @@ test("管理ロック保持中かつホスト設定に問題がある場合で�
         assert.equal(result.status, 0, result.stderr);
         assert.deepEqual(calls, [
           ["inspect", name, "--format", "json"],
+          ...(command === "stop" ? [["port", "ls", name, "--json"]] : []),
           [command === "status" ? "inspect" : "stop", name],
         ]);
       }
