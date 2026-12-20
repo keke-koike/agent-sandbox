@@ -50,10 +50,19 @@ function createCliFixture(t: TestContext) {
     preload,
     `
 import os from 'node:os';
+import { ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 const interfaces = os.networkInterfaces;
 os.networkInterfaces = () => existsSync(process.env.TEST_NETWORK_CHANGE) ? {} : interfaces();
+const kill = ChildProcess.prototype.kill;
+ChildProcess.prototype.kill = function (signal) {
+  const killed = kill.call(this, signal);
+  if (process.env.TEST_FAIL_CHILD_KILL && this.spawnargs.includes('run')) {
+    throw new Error('Fixture child kill failed');
+  }
+  return killed;
+};
 syncBuiltinESMExports();
 `,
   );
@@ -74,6 +83,8 @@ syncBuiltinESMExports();
       failGuest?: boolean;
       failRun?: boolean;
       failUnpublish?: number;
+      interruptDuring?: "exec" | "run";
+      failChildKill?: boolean;
       hostProxy?: string;
       changedMounts?: boolean;
       changedPolicy?: boolean;
@@ -93,7 +104,7 @@ syncBuiltinESMExports();
         TEST_NAME: name,
         TEST_PROJECT: project,
         TEST_AUTH: auth,
-        ...(options.changeNetwork || options.changeNetworkDuringSetup
+        ...(options.changeNetwork || options.changeNetworkDuringSetup || options.failChildKill
           ? { NODE_OPTIONS: `--import=${preload}`, TEST_NETWORK_CHANGE: changedNetwork }
           : {}),
         TEST_NETWORK_CHANGE_DURING_SETUP: options.changeNetworkDuringSetup ? changedNetwork : "",
@@ -102,6 +113,8 @@ syncBuiltinESMExports();
         TEST_FAIL_GUEST: options.failGuest ? "1" : "",
         TEST_FAIL_RUN: options.failRun ? "1" : "",
         TEST_FAIL_UNPUBLISH: String(options.failUnpublish ?? ""),
+        TEST_INTERRUPT_DURING: options.interruptDuring ?? "",
+        TEST_FAIL_CHILD_KILL: options.failChildKill ? "1" : "",
         TEST_HOST_PROXY: options.hostProxy ?? "direct",
         TEST_CHANGED_MOUNTS: options.changedMounts ? "1" : "",
         TEST_CHANGED_POLICY: options.changedPolicy ? "1" : "",
@@ -415,6 +428,32 @@ test("GitHub 認証の設定失敗や設定中のネットワーク変更でも 
       assert.deepEqual(calls.at(-1), ["stop", name]);
       assert.ok(performance.now() - started < 6000, "setup child must exit promptly");
     }
+  }
+});
+
+test("GitHub 認証準備中と Codex 実行中の中断を同様に扱い、後始末を行う", (t) => {
+  const { cli, name } = createCliFixture(t);
+  for (const [interruptDuring, failChildKill] of [
+    ["exec", false],
+    ["run", false],
+    ["run", true],
+  ] as const) {
+    const { result, calls } = cli("oauth · openai", "run", ["--port", "3000"], {
+      sandboxSecrets: ["github"],
+      interruptDuring,
+      failChildKill,
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /Codex session interrupted/);
+    if (failChildKill) {
+      assert.match(result.stderr, /Fixture child kill failed/);
+    }
+    assert.equal(
+      calls.some((call) => call[0] === "run"),
+      interruptDuring === "run",
+    );
+    assert.ok(calls.some((call) => call[1] === "unpublish"));
+    assert.deepEqual(calls.at(-1), ["stop", name]);
   }
 });
 

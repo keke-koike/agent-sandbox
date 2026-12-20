@@ -36,33 +36,22 @@ export async function startSession(
   }
   const publishedMappings: string[] = [];
   const failures: unknown[] = [];
-  let child: ReturnType<typeof spawnSbx> | undefined;
   const sessionAbort = new AbortController();
-  let monitor: ReturnType<typeof setInterval> | undefined;
-  let interrupted = false;
-  const interrupt = () => {
-    interrupted = true;
-    child?.kill();
-    sessionAbort.abort();
-  };
-  process.on("SIGINT", interrupt);
-  process.on("SIGTERM", interrupt);
-  try {
-    function checkNetwork() {
+  const interrupt = () => sessionAbort.abort(new Error("Codex session interrupted"));
+  function checkNetwork() {
+    try {
       if (!isDeepStrictEqual(localNetworks(), record.networks)) {
         throw new Error("Host network changed; stopping the sandbox");
       }
+    } catch (error) {
+      sessionAbort.abort(error);
     }
-    // GitHub CLI の準備で先に VM を起動する場合も、通信ポリシーの前提を監視する。
-    const networkChanged = new Promise<never>((_resolve, reject) => {
-      monitor = setInterval(() => {
-        try {
-          checkNetwork();
-        } catch (error) {
-          reject(error);
-        }
-      }, 1000);
-    });
+  }
+  process.on("SIGINT", interrupt);
+  process.on("SIGTERM", interrupt);
+  // GitHub CLI の準備から Codex の終了まで、同じ中断シグナルで通信ポリシーの前提を監視する。
+  const monitor = setInterval(checkNetwork, 1000);
+  try {
     for (const port of ports) {
       // プレビュー先を Mac のループバックに限定し、作成に成功したものだけ解除対象にする。
       const mapping = `127.0.0.1:${port}:${port}/tcp4`;
@@ -72,7 +61,7 @@ export async function startSession(
     const args = ["run", "--name", name, "--workdir", WORKSPACE_DIRECTORY];
     if (secrets.includes("github")) {
       // 認証値は sbx の管理下に置き、Git の接続方式は VM 内の設定で HTTPS に統一する。
-      const setup = spawnSbx(
+      const [status] = await runSessionCommand(
         guestCommandArgs(
           name,
           `
@@ -82,31 +71,18 @@ export async function startSession(
           `,
         ),
         AbortSignal.any([sessionAbort.signal, AbortSignal.timeout(60_000)]),
+        "SIGKILL",
       );
-      try {
-        const [status] = await Promise.race([once(setup, "exit"), networkChanged]);
-        if (status !== 0) {
-          throw new Error("GitHub CLI setup failed");
-        }
-      } finally {
-        if (setup.exitCode === null && setup.signalCode === null) {
-          setup.kill("SIGKILL");
-        }
+      if (status !== 0) {
+        throw new Error("GitHub CLI setup failed");
       }
     }
-    sessionAbort.signal.throwIfAborted();
     checkNetwork();
+    sessionAbort.signal.throwIfAborted();
     if (command === "resume") {
       args.push("--", "resume");
     }
-    child = spawnSbx(args);
-    const sessionExited = once(child, "exit");
-    // 起動後に接続ネットワークが変わると検証済みの拒否ルールでは保証できなくなる。
-    // Codex の終了とネットワーク監視のどちらかが先に完了した時点で後始末に移る。
-    const [status, signal] = await Promise.race([sessionExited, networkChanged]);
-    if (interrupted) {
-      throw new Error("Codex session interrupted");
-    }
+    const [status, signal] = await runSessionCommand(args, sessionAbort.signal);
     if (status !== 0) {
       throw new Error(`Codex session exited with status ${signal ?? status}`);
     }
@@ -114,14 +90,9 @@ export async function startSession(
     failures.push(error);
   } finally {
     clearInterval(monitor);
+    sessionAbort.abort();
     // 個別の後始末に失敗しても、残りの処理を順番に試行する。
     const cleanup = [
-      () => sessionAbort.abort(),
-      () => {
-        if (child && child.exitCode === null && child.signalCode === null) {
-          child.kill();
-        }
-      },
       ...publishedMappings.map((mapping) => () => sbx(["port", "unpublish", name, mapping])),
       () => sbx(["stop", name]),
     ];
@@ -142,9 +113,34 @@ export async function startSession(
     throw failures[0];
   }
   if (failures.length > 1) {
-    throw new AggregateError(
-      failures,
-      `Sandbox session failed: ${failures.map(String).join("; ")}`,
-    );
+    throw aggregateSessionFailures(failures);
   }
+}
+
+/** sbx の終了または中断を待ち、未終了の場合は停止シグナルを送る。 */
+async function runSessionCommand(
+  args: string[],
+  signal: AbortSignal,
+  killSignal: NodeJS.Signals = "SIGTERM",
+): Promise<[number | null, NodeJS.Signals | null]> {
+  signal.throwIfAborted();
+  const child = spawnSbx(args);
+  try {
+    const [status, exitSignal] = await once(child, "exit", { signal });
+    return [status, exitSignal];
+  } catch (error) {
+    const failure: unknown = signal.aborted ? signal.reason : error;
+    try {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill(killSignal);
+      }
+    } catch (stopError) {
+      throw aggregateSessionFailures([failure, stopError]);
+    }
+    throw failure;
+  }
+}
+
+function aggregateSessionFailures(failures: unknown[]): AggregateError {
+  return new AggregateError(failures, `Sandbox session failed: ${failures.map(String).join("; ")}`);
 }

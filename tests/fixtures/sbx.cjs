@@ -57,6 +57,9 @@ if (command === "ls") {
   process.exitCode = 1;
 } else if (command === "run" && process.env.TEST_FAIL_RUN) {
   process.exitCode = 1;
+} else if (command === process.env.TEST_INTERRUPT_DURING) {
+  process.kill(process.ppid, "SIGINT");
+  setInterval(() => {}, 1000);
 } else if (command === "exec" && process.env.TEST_FAIL_GUEST) {
   process.exitCode = 1;
 } else if (command === "exec" && process.env.TEST_NETWORK_CHANGE_DURING_SETUP) {
