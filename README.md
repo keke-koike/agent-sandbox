@@ -36,7 +36,7 @@ sbx settings get proxy.sandbox
 sbx settings set proxy.sandbox direct
 ```
 
-準備・起動・通信再検証では `proxy.sandbox` が `direct`、`secret.allowPlaintextHTTP` が `none` であることを確認する。SSH agent 転送が無効と明示されておらず固定ソケットが設定されている場合や、OpenAI 以外の共通認証情報がある場合は、設定を見直す。
+準備・起動・通信再検証では `proxy.sandbox` が `direct`、`secret.allowPlaintextHTTP` が `none` であることを確認する。SSH agent 転送が無効と明示されておらず固定ソケットが設定されている場合や、OpenAI 以外の共通認証情報がある場合は、設定を見直す。GitHub の認証情報は共通 VM に限定して登録する。
 
 OAuth の値は sbx のホスト側ストアで管理する。
 
@@ -88,7 +88,7 @@ agent-sandbox/
 ./sandbox.sh refresh-network
 ```
 
-キャッシュの削除は npm と pip を対象とする。リセットでは共通 VM と登録情報を削除し、workspace のファイルと Git の許可リポジトリを保持する。リセットには明示的な `--yes` が必要。
+キャッシュの削除は npm と pip を対象とする。リセットでは共通 VM と登録情報を削除し、workspace のファイルを保持する。VM に限定して登録した GitHub 認証は再登録する。リセットには明示的な `--yes` が必要。
 
 ```sh
 ./sandbox.sh cache-clear
@@ -111,21 +111,38 @@ npm run lint
 
 2026-12-19 に旧専用プロファイル構成を sbx v0.57.0 で実機検証した。詳細な検証記録は Git 履歴の `54fc3d1:.scratch/sbx-agent-sandbox/verification.md` を参照できる。
 
-2026-12-20 に共通 VM への移行、Codex の起動・会話再開、ホストとのファイル同期、localhost プレビューとその解除、ホスト及び別 VM への通信制限を sbx v0.57.0 で実機検証した。実際の GitHub リポジトリへの認証付き push は共通 VM で未検証。
+2026-12-20 に共通 VM への移行、Codex の起動・会話再開、ホストとのファイル同期、localhost プレビューとその解除、ホスト及び別 VM への通信制限を sbx v0.57.0 で実機検証した。
 
 ## 認証付き Git
 
-Mac で利用できる GitHub の SSH 認証を使い、明示的に許可したリポジトリへ push できる。許可先は VM から独立したホストのリストとして管理する。
+sbx の GitHub 認証を使う。GitHub で対象リポジトリを選択した [Fine-grained PAT](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) を作成し、Contents と Pull requests を Read and write に設定する。必要なリポジトリにのみアクセスを許可する。
+
+Mac 側で共通 VM を準備し、発行したトークンを対話入力で登録する。
 
 ```sh
-./sandbox.sh git-allow OWNER/REPO
-./sandbox.sh git-list
+./sandbox.sh prepare
+sbx secret set github --sandbox agent-workspace
 ./sandbox.sh run
 ```
 
-VM 内の対象プロジェクトでコミット後、現在のブランチを `sandbox-git push` で送信する。現在のリポジトリの `origin` の push URL がホストの許可先と一致する必要がある。複数リポジトリを登録できる。既存の worktree 内でも同じコマンドを使える。未作成ブランチの作成と fast-forward 更新を許可し、強制更新・削除・タグ操作は拒否する。GitHub 側のブランチ保護が適用される。ホストの SSH 鍵や SSH agent ソケットは VM に共有しない。Git bundle の上限は 64 MiB。認証付き clone/fetch は対象外。
+認証情報は sbx がホスト側で保管し、GitHub 向けの HTTPS 通信に付与する。GitHub 認証を登録した VM では起動時に `gh auth setup-git` と SSH URL の HTTPS 変換を VM 内の Git 設定に適用する。共有プロジェクトの `https://github.com/`、`git@github.com:`、`ssh://git@github.com/` 形式の remote はそのまま利用できる。
 
-許可先の変更はセッション終了後に行う。例えば `./sandbox.sh git-revoke OWNER/REPO` で解除する。`git-list` は現在の許可先を一覧表示する。
+VM 内の対象プロジェクトでコミット後、通常の Git と GitHub CLI を使用する。
+
+```sh
+git push -u origin HEAD
+gh pr create --head "$(git branch --show-current)" --base main --fill
+```
+
+GitHub 側の認証権限が許可する範囲で、GitHub API の操作も可能になる。強制 push、ブランチ・タグ削除、main ブランチへの直接 push などの制限は GitHub の [Rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets) で管理する。
+
+トークンを登録し直す場合は上記の `sbx secret set` を実行する。利用を終了する場合は以下を実行する。
+
+```sh
+sbx secret rm github --sandbox agent-workspace
+```
+
+2026-12-20 に使い捨て VM で固定 Codex kit に含まれる `gh`、sbx の GitHub secret、Codex セッションからの Git credential helper のプレースホルダー利用を確認した。共通 VM で実際のトークンを使った GitHub API の認証、HTTPS push、ドラフト PR 作成に成功し、所有外リポジトリへの push の dry-run が拒否されることを確認した。検証用 PR は閉じ、検証用ブランチを削除した。
 
 ## 残る検証と制約
 

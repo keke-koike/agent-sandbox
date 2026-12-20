@@ -75,10 +75,9 @@ syncBuiltinESMExports();
       hostProxy?: string;
       changedMounts?: boolean;
       changedPolicy?: boolean;
-      failBridge?: boolean;
-      disconnectBridge?: boolean;
-      changeNetworkDuringBridge?: boolean;
-      changeNetworkDuringInstall?: boolean;
+      globalSecrets?: string[];
+      sandboxSecrets?: string[];
+      changeNetworkDuringSetup?: boolean;
       legacy?: boolean;
     } = {},
   ) {
@@ -92,23 +91,18 @@ syncBuiltinESMExports();
         TEST_NAME: name,
         TEST_PROJECT: project,
         TEST_AUTH: auth,
-        ...(options.changeNetwork ||
-        options.changeNetworkDuringBridge ||
-        options.changeNetworkDuringInstall
+        ...(options.changeNetwork || options.changeNetworkDuringSetup
           ? { NODE_OPTIONS: `--import=${preload}`, TEST_NETWORK_CHANGE: changedNetwork }
           : {}),
-        TEST_FAIL_BRIDGE: options.failBridge ? "1" : "",
-        TEST_DISCONNECT_BRIDGE: options.disconnectBridge ? "1" : "",
-        TEST_NETWORK_CHANGE_DURING_BRIDGE: options.changeNetworkDuringBridge ? changedNetwork : "",
-        TEST_NETWORK_CHANGE_DURING_INSTALL: options.changeNetworkDuringInstall
-          ? changedNetwork
-          : "",
+        TEST_NETWORK_CHANGE_DURING_SETUP: options.changeNetworkDuringSetup ? changedNetwork : "",
         TEST_LEGACY: options.legacy ? "1" : "",
         TEST_UNREGISTERED: options.unregistered ? "1" : "",
         TEST_FAIL_GUEST: options.failGuest ? "1" : "",
         TEST_HOST_PROXY: options.hostProxy ?? "direct",
         TEST_CHANGED_MOUNTS: options.changedMounts ? "1" : "",
         TEST_CHANGED_POLICY: options.changedPolicy ? "1" : "",
+        TEST_GLOBAL_SECRETS: (options.globalSecrets ?? ["openai"]).join("\n"),
+        TEST_SANDBOX_SECRETS: (options.sandboxSecrets ?? []).join("\n"),
       },
       encoding: "utf8",
       timeout: 15000,
@@ -133,6 +127,7 @@ test("OAuth 未設定時の起動を拒否し、セッション終了時やネ�
   for (const command of ["run", "resume"]) {
     const { result, calls } = cli("oauth · openai", command, ["--port", "3000", "--port", "3000"]);
     assert.equal(result.status, 0, result.stderr);
+    assert.ok(!calls.some((call) => call[0] === "exec"));
     const relevant = calls.filter(
       (call) => call[0] === "run" || (call[0] === "port" && call[1] !== "ls"),
     );
@@ -157,10 +152,54 @@ test("OAuth 未設定時の起動を拒否し、セッション終了時やネ�
   assert.deepEqual(changed.calls.at(-1), ["stop", name]);
 });
 
+test("共通 VM に限定した GitHub 認証を利用して起動・再開できる", (t) => {
+  const { cli } = createCliFixture(t);
+  for (const command of ["run", "resume"]) {
+    const { result, calls } = cli("oauth · openai", command, [], {
+      sandboxSecrets: ["github"],
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(calls.some((call) => call[0] === "run"));
+    assert.ok(!calls.some((call) => call.includes("bridge")));
+    const setup = calls.findIndex(
+      (call) => call[0] === "exec" && call.some((arg) => arg.includes("gh auth setup-git")),
+    );
+    assert.ok(setup >= 0 && setup < calls.findIndex((call) => call[0] === "run"));
+    assert.ok(calls[setup].some((arg) => arg.includes("git@github.com: git@github.com:")));
+    assert.ok(
+      calls[setup].some((arg) => arg.includes("ssh://git@github.com/ ssh://git@github.com/")),
+    );
+  }
+});
+
+test("グローバル GitHub 認証と共通 VM の管理外認証を拒否する", (t) => {
+  const { cli } = createCliFixture(t);
+  const cases = [
+    { globalSecrets: ["openai", "github"] },
+    { sandboxSecrets: ["github", "anthropic"] },
+  ];
+  for (const options of cases) {
+    const { result, calls } = cli("oauth · openai", "run", [], options);
+    assert.equal(result.status, 1, result.stderr);
+    assert.ok(!calls.some((call) => call[0] === "run"));
+  }
+});
+
+test("旧 Git 管理コマンドは受け付けず VM を操作しない", (t) => {
+  const { cli } = createCliFixture(t);
+  for (const command of ["git-allow", "git-revoke", "git-list"]) {
+    const { result, calls } = cli(
+      "oauth · openai",
+      command,
+      command === "git-list" ? [] : ["owner/repo"],
+    );
+    assert.equal(result.status, 1);
+    assert.deepEqual(calls, []);
+  }
+});
+
 test("登録済み専用プロファイルのリセットには明示的な確認を要求する", (t) => {
   const { cli, name, recordPath, project } = createCliFixture(t);
-  const listPath = join(dirname(recordPath), "git-repositories.json");
-  writeFileSync(listPath, JSON.stringify(["owner/repo"]));
   writeFileSync(join(project, "file"), "keep");
 
   const denied = cli("oauth · openai", "reset");
@@ -174,7 +213,6 @@ test("登録済み専用プロファイルのリセットには明示的な確�
   assert.deepEqual(reset.calls.at(-1), ["rm", "--force", name]);
   assert.ok(!existsSync(recordPath));
   assert.equal(readFileSync(join(project, "file"), "utf8"), "keep");
-  assert.deepEqual(JSON.parse(readFileSync(listPath, "utf8")), ["owner/repo"]);
 });
 
 test("登録情報のプロジェクトパスまたは識別子が一致しない場合は全ての管理操作を拒否する", (t) => {
@@ -310,45 +348,6 @@ test("管理ロック保持中かつホスト設定に問題がある場合で�
   }
 });
 
-test("Git 許可先は独立して登録・表示・解除され、旧許可先は自動登録しない", (t) => {
-  const { cli, recordPath } = createCliFixture(t);
-  const listPath = join(dirname(recordPath), "git-repositories.json");
-  writeFileSync(
-    join(dirname(recordPath), "agent-" + "a".repeat(32) + ".json"),
-    JSON.stringify({ id: "old-id", project: "/old", gitRepository: "old/repo" }),
-  );
-  const empty = cli("oauth · openai", "git-list");
-  assert.equal(empty.result.status, 0, empty.result.stderr);
-  assert.equal(empty.result.stdout.trim(), "");
-  assert.ok(!cli("oauth · openai", "run").calls.some((call) => call.includes("bridge")));
-  assert.equal(
-    cli("oauth · openai", "git-allow", ["https://github.com/owner/repo"]).result.status,
-    1,
-  );
-  for (const repo of ["Owner/One", "owner/one", "owner/two"]) {
-    const added = cli("oauth · openai", "git-allow", [repo]);
-    assert.equal(added.result.status, 0, added.result.stderr);
-    assert.deepEqual(added.calls, []);
-  }
-  assert.deepEqual(JSON.parse(readFileSync(listPath, "utf8")), ["owner/one", "owner/two"]);
-  assert.match(cli("oauth · openai", "git-list").result.stdout, /owner\/one/);
-  assert.equal(cli("oauth · openai", "git-allow", ["old/repo"]).result.status, 0);
-  const registeredLegacy = cli("oauth · openai", "git-list").result.stdout;
-  assert.match(registeredLegacy, /Allowed: old\/repo/);
-  assert.doesNotMatch(registeredLegacy, /Legacy/);
-  assert.equal(cli("oauth · openai", "git-revoke", ["old/repo"]).result.status, 0);
-  for (const command of ["run", "resume"]) {
-    const enabled = cli("oauth · openai", command);
-    assert.equal(enabled.result.status, 0, enabled.result.stderr);
-    assert.ok(enabled.calls.some((call) => call.includes("bridge")));
-  }
-  for (const repo of ["owner/one", "owner/two"]) {
-    assert.equal(cli("oauth · openai", "git-revoke", [repo]).result.status, 0);
-  }
-  assert.deepEqual(JSON.parse(readFileSync(listPath, "utf8")), []);
-  assert.ok(!cli("oauth · openai", "run").calls.some((call) => call.includes("bridge")));
-});
-
 test("管理操作では任意のプロジェクトパスを受け付けない", (t) => {
   const { cli } = createCliFixture(t);
   for (const command of [
@@ -370,43 +369,25 @@ test("管理操作では任意のプロジェクトパスを受け付けない",
   }
 });
 
-test("Git 代行役の起動失敗・切断・起動中のネットワーク変更でも VM を停止する", (t) => {
-  const { cli, name, recordPath } = createCliFixture(t);
-  writeFileSync(
-    join(dirname(recordPath), "git-repositories.json"),
-    JSON.stringify(["keke-koike/hello"]),
-  );
-  for (const { options, error, launchesCodex } of [
-    {
-      options: { failBridge: true },
-      error: /Git delegation failed to start/,
-      launchesCodex: false,
-    },
-    {
-      options: { disconnectBridge: true },
-      error: /Git delegation (ended|disconnected)/,
-      launchesCodex: true,
-    },
-    {
-      options: { changeNetworkDuringBridge: true },
-      error: /Host network changed/,
-      launchesCodex: false,
-    },
-    {
-      options: { changeNetworkDuringInstall: true },
-      error: /Host network changed/,
-      launchesCodex: false,
-    },
-  ]) {
-    const { result, calls } = cli("oauth · openai", "run", ["--port", "3000"], options);
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, error);
-    assert.equal(
-      calls.some((call) => call[0] === "run"),
-      launchesCodex,
-    );
-    assert.ok(calls.some((call) => call[1] === "unpublish"));
-    assert.deepEqual(calls.at(-1), ["stop", name]);
+test("GitHub 認証の設定失敗や設定中のネットワーク変更でも VM を停止する", (t) => {
+  const { cli, name } = createCliFixture(t);
+  for (const command of ["run", "resume"]) {
+    for (const { options, error } of [
+      { options: { failGuest: true }, error: /GitHub CLI setup failed/ },
+      { options: { changeNetworkDuringSetup: true }, error: /Host network changed/ },
+    ]) {
+      const started = performance.now();
+      const { result, calls } = cli("oauth · openai", command, ["--port", "3000"], {
+        sandboxSecrets: ["github"],
+        ...options,
+      });
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, error);
+      assert.ok(!calls.some((call) => call[0] === "run"));
+      assert.ok(calls.some((call) => call[1] === "unpublish"));
+      assert.deepEqual(calls.at(-1), ["stop", name]);
+      assert.ok(performance.now() - started < 6000, "setup child must exit promptly");
+    }
   }
 });
 

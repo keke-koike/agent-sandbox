@@ -42,30 +42,19 @@ if (command === "ls") {
   );
 } else if (command === "policy") {
   console.log(process.env.TEST_CHANGED_POLICY ? '{"rules":["changed"]}' : '{"rules":[]}');
+} else if (command === "secret" && action === "ls") {
+  console.log(
+    args.includes("--global") ? process.env.TEST_GLOBAL_SECRETS : process.env.TEST_SANDBOX_SECRETS,
+  );
 } else if (command === "port" && action === "ls") {
   console.log("[]");
 } else if (command === "exec" && process.env.TEST_FAIL_GUEST) {
   process.exitCode = 1;
-} else if (command === "exec" && process.env.TEST_NETWORK_CHANGE_DURING_INSTALL) {
-  fs.writeFileSync(process.env.TEST_NETWORK_CHANGE_DURING_INSTALL, "changed");
-  setInterval(() => {}, 1000);
-} else if (command === "exec" && args.includes("bridge")) {
-  if (process.env.TEST_FAIL_BRIDGE) {
-    process.exitCode = 1;
-  } else if (process.env.TEST_NETWORK_CHANGE_DURING_BRIDGE) {
-    fs.writeFileSync(process.env.TEST_NETWORK_CHANGE_DURING_BRIDGE, "changed");
-    setInterval(() => {}, 1000);
-  } else {
-    console.log("ready");
-    if (process.env.TEST_DISCONNECT_BRIDGE) {
-      setTimeout(() => {}, 500);
-    } else {
-      setInterval(() => {}, 1000);
-    }
-  }
+} else if (command === "exec" && process.env.TEST_NETWORK_CHANGE_DURING_SETUP) {
+  process.on("SIGTERM", () => {});
+  fs.writeFileSync(process.env.TEST_NETWORK_CHANGE_DURING_SETUP, "changed");
+  setTimeout(() => {}, 8000);
 } else if (command === "run" && process.env.TEST_NETWORK_CHANGE) {
   fs.writeFileSync(process.env.TEST_NETWORK_CHANGE, "changed");
-  setInterval(() => {}, 1000);
-} else if (command === "run" && process.env.TEST_DISCONNECT_BRIDGE) {
   setInterval(() => {}, 1000);
 }
