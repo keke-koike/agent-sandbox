@@ -60,15 +60,19 @@ export type SandboxDetails = {
 /**
  * sbx が返す sandbox の実際の構成を JSON として取得する。
  */
-export function inspectSandbox(name: string): SandboxDetails {
-  return JSON.parse(readSbx(["inspect", name, "--format", "json"]));
+export function inspectSandbox(name: string, read = readSbx): SandboxDetails {
+  return JSON.parse(read(["inspect", name, "--format", "json"]));
 }
 
 /**
  * 現在の sandbox が期待する識別子を持つことを確認して構成と状態を返す。
  */
-export function inspectSandboxWithIdentity(name: string, expectedId: string): SandboxDetails {
-  const details = inspectSandbox(name);
+export function inspectSandboxWithIdentity(
+  name: string,
+  expectedId: string,
+  read = readSbx,
+): SandboxDetails {
+  const details = inspectSandbox(name, read);
   // 同じ名前で外部から作り直された sandbox を管理対象と誤認しない。
   if (!details.id || details.id !== expectedId) {
     throw new Error(`Sandbox identity changed: ${name}`);
