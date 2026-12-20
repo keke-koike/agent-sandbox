@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { isDeepStrictEqual } from "node:util";
 import { startGitDelegate } from "./git-delegate.ts";
 import { localNetworks } from "./network.ts";
-import { WORKSPACE_DIRECTORY } from "./project.ts";
+import { SANDBOX_NAME, WORKSPACE_DIRECTORY } from "./workspace.ts";
 import {
   checkOpenAiCredentialsOnly,
   inspectSandboxWithIdentity,
@@ -17,11 +17,11 @@ import {
  * 接続ネットワークを監視し、セッション終了・中断時にはポートを解除して VM を停止する。
  */
 export async function startSession(
-  name: string,
   record: { id: string; networks: readonly string[]; gitRepositories: readonly string[] },
   command: "run" | "resume",
   ports: number[],
 ): Promise<void> {
+  const name = SANDBOX_NAME;
   const details = inspectSandboxWithIdentity(name, record.id);
   if (!details.auth_mode?.toLowerCase().startsWith("oauth")) {
     throw new Error("OpenAI OAuth is required: sbx secret set openai --oauth");
@@ -71,7 +71,7 @@ export async function startSession(
     const args = ["run", "--name", name, "--workdir", WORKSPACE_DIRECTORY];
     if (record.gitRepositories.length) {
       delegate = await Promise.race([
-        startGitDelegate(name, record.gitRepositories, sessionAbort.signal),
+        startGitDelegate(record.gitRepositories, sessionAbort.signal),
         networkChanged,
       ]);
       args.push(...delegate.runArgs);

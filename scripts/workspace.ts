@@ -3,7 +3,6 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  renameSync,
   readFileSync,
   readdirSync,
   readlinkSync,
@@ -79,7 +78,7 @@ export function resolvePath(path: string): string {
 }
 
 /**
- * 実際の参照先を解決し、workspaceを越える参照を拒否する。
+ * 実際の参照先を解決し、workspace を越える参照を拒否する。
  */
 function requireInside(path: string, workspace: string): string {
   const resolved = resolvePath(path);
@@ -92,21 +91,13 @@ function requireInside(path: string, workspace: string): string {
 /**
  * Git 管理ファイルの相対パスを、その参照元ディレクトリからのパスに変換する。
  */
-function referencePath(directory: string, path: string, relocating = false): string {
-  if (relocating && isAbsolute(path)) {
-    throw new Error(`Absolute reference prevents workspace migration: ${path}`);
-  }
+function referencePath(directory: string, path: string): string {
   // ".." を正規化する前にリンクを解決する必要があるため、ここでは文字列を組み立てるだけ。
   return isAbsolute(path) ? path : `${directory}/${path}`;
 }
 
 /** Git のローカル設定を include 展開なしで読み、作業ツリーの参照先を検査する。 */
-function checkWorktreeConfig(
-  file: string,
-  gitDirectory: string,
-  workspace: string,
-  relocating: boolean,
-): void {
+function checkWorktreeConfig(file: string, gitDirectory: string, workspace: string): void {
   if (!existsSync(file)) {
     return;
   }
@@ -128,14 +119,14 @@ function checkWorktreeConfig(
     throw new Error(`Cannot inspect Git worktree configuration: ${file}`);
   }
   for (const value of values.split("\0").slice(0, -1)) {
-    requireInside(referencePath(gitDirectory, value, relocating), workspace);
+    requireInside(referencePath(gitDirectory, value), workspace);
   }
 }
 
 /**
  * Git の管理ディレクトリ、共通ディレクトリ、オブジェクトデータベースの参照先が共有範囲内か検査する。
  */
-function checkGitDirectory(directory: string, workspace: string, relocating: boolean): void {
+function checkGitDirectory(directory: string, workspace: string): void {
   const gitDirectory = requireInside(directory, workspace);
   if (!statSync(gitDirectory).isDirectory()) {
     throw new Error(`Missing Git management directory: ${gitDirectory}`);
@@ -145,18 +136,18 @@ function checkGitDirectory(directory: string, workspace: string, relocating: boo
   // Git worktree では共通の管理ディレクトリが commondir で指定されることがある。
   if (existsSync(commonFile)) {
     const content = readFileSync(requireInside(commonFile, workspace), "utf8").trim();
-    commonDirectory = requireInside(referencePath(gitDirectory, content, relocating), workspace);
+    commonDirectory = requireInside(referencePath(gitDirectory, content), workspace);
     if (!statSync(commonDirectory).isDirectory()) {
       throw new Error(`Missing Git common directory: ${commonDirectory}`);
     }
   }
-  checkWorktreeConfig(join(commonDirectory, "config"), gitDirectory, workspace, relocating);
-  checkWorktreeConfig(join(gitDirectory, "config.worktree"), gitDirectory, workspace, relocating);
+  checkWorktreeConfig(join(commonDirectory, "config"), gitDirectory, workspace);
+  checkWorktreeConfig(join(gitDirectory, "config.worktree"), gitDirectory, workspace);
   // linked worktree の管理ディレクトリには作業ツリーへの逆参照がある。
   const backReference = join(gitDirectory, "gitdir");
   if (existsSync(backReference)) {
     const content = readFileSync(requireInside(backReference, workspace), "utf8").trim();
-    requireInside(referencePath(gitDirectory, content, relocating), workspace);
+    requireInside(referencePath(gitDirectory, content), workspace);
   }
   const worktrees = join(commonDirectory, "worktrees");
   if (existsSync(worktrees)) {
@@ -165,7 +156,7 @@ function checkGitDirectory(directory: string, workspace: string, relocating: boo
       const file = join(location, "gitdir");
       if (existsSync(file)) {
         const content = readFileSync(requireInside(file, workspace), "utf8").trim();
-        requireInside(referencePath(location, content, relocating), workspace);
+        requireInside(referencePath(location, content), workspace);
       }
     }
   }
@@ -178,7 +169,7 @@ function checkGitDirectory(directory: string, workspace: string, relocating: boo
         /\r?\n/,
       )) {
         if (line) {
-          requireInside(referencePath(objects, line, relocating), workspace);
+          requireInside(referencePath(objects, line), workspace);
         }
       }
     }
@@ -188,11 +179,11 @@ function checkGitDirectory(directory: string, workspace: string, relocating: boo
 /**
  * .git の形式を判定し、実際の Git 管理ディレクトリを検査する。
  */
-function checkGitEntry(path: string, workspace: string, relocating: boolean): void {
+function checkGitEntry(path: string, workspace: string): void {
   const entry = requireInside(path, workspace);
   const metadata = statSync(entry);
   if (metadata.isDirectory()) {
-    checkGitDirectory(entry, workspace, relocating);
+    checkGitDirectory(entry, workspace);
   } else if (metadata.isFile()) {
     // worktree や submodule の .git は、実際の管理ディレクトリを指すテキストファイル。
     const content = readFileSync(entry, "utf8").trim();
@@ -200,11 +191,7 @@ function checkGitEntry(path: string, workspace: string, relocating: boolean): vo
     if (!content.startsWith(prefix)) {
       throw new Error(`Unrecognized Git management file: ${entry}`);
     }
-    checkGitDirectory(
-      referencePath(dirname(entry), content.slice(prefix.length), relocating),
-      workspace,
-      relocating,
-    );
+    checkGitDirectory(referencePath(dirname(entry), content.slice(prefix.length)), workspace);
   } else {
     throw new Error(`Invalid Git management entry: ${entry}`);
   }
@@ -213,14 +200,14 @@ function checkGitEntry(path: string, workspace: string, relocating: boolean): vo
 /**
  * 共有ディレクトリの通常ディレクトリ性と参照範囲を検証する。
  */
-export function validateWorkspaceDirectory(path: string, relocating = false): string {
+export function validateWorkspaceDirectory(path: string): string {
   const metadata = lstatSync(path);
   if (!metadata.isDirectory() || resolvePath(path) !== path) {
     throw new Error(`Workspace must be a regular directory: ${path}`);
   }
   const workspace = path;
   checkWorkspaceLocation(workspace);
-  checkWorkspaceContents(workspace, metadata.dev, relocating);
+  checkWorkspaceContents(workspace, metadata.dev);
   return workspace;
 }
 
@@ -246,11 +233,7 @@ function checkWorkspaceLocation(workspace: string): void {
 /**
  * ファイルの実体と Git の参照先を調べ、共有範囲外のデータや特殊ファイルが含まれないことを検査する。
  */
-function checkWorkspaceContents(
-  workspace: string,
-  workspaceDevice: number,
-  relocating: boolean,
-): void {
+function checkWorkspaceContents(workspace: string, workspaceDevice: number): void {
   const pendingDirectories = [workspace];
   const gitEntries: string[] = [];
   // lstat でリンク自体を検査し、シンボリックリンクをたどってディレクトリを再探索しない。
@@ -260,9 +243,6 @@ function checkWorkspaceContents(
       const entry = join(directory, name);
       const info = lstatSync(entry);
       if (info.isSymbolicLink()) {
-        if (relocating && isAbsolute(readlinkSync(entry))) {
-          throw new Error(`Absolute reference prevents workspace migration: ${entry}`);
-        }
         requireInside(entry, workspace);
         if (name === ".git") {
           throw new Error(`Symlinked Git management entry: ${entry}`);
@@ -286,7 +266,7 @@ function checkWorkspaceContents(
   }
   // ファイルシステムの検査が済んでから .git の参照先を読み取る。
   for (const entry of gitEntries) {
-    checkGitEntry(entry, workspace, relocating);
+    checkGitEntry(entry, workspace);
   }
 }
 
@@ -295,29 +275,8 @@ export function validateWorkspace(): string {
   return validateWorkspaceDirectory(WORKSPACE_DIRECTORY);
 }
 
-/** 旧共有範囲を安全に移行し、固定 workspace を準備する。VM 停止後に呼び出す。 */
+/** 固定 workspace を作成し、その共有範囲を検証する。 */
 export function prepareWorkspace(): string {
-  const legacy = join(REPOSITORY, "projects");
-  if (!lstatSync(legacy, { throwIfNoEntry: false })) {
-    mkdirSync(WORKSPACE_DIRECTORY, { recursive: true, mode: 0o700 });
-    return validateWorkspace();
-  }
-
-  validateWorkspaceDirectory(legacy, true);
-  if (lstatSync(WORKSPACE_DIRECTORY, { throwIfNoEntry: false })) {
-    validateWorkspace();
-    if (readdirSync(WORKSPACE_DIRECTORY).length) {
-      throw new Error(
-        "Both projects and workspace contain data; move them manually before starting",
-      );
-    }
-  }
-
-  renameSync(legacy, WORKSPACE_DIRECTORY);
-  try {
-    return validateWorkspace();
-  } catch (error) {
-    renameSync(WORKSPACE_DIRECTORY, legacy);
-    throw error;
-  }
+  mkdirSync(WORKSPACE_DIRECTORY, { recursive: true, mode: 0o700 });
+  return validateWorkspace();
 }

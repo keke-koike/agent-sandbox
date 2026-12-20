@@ -21,12 +21,7 @@ if (command === "ls") {
 } else if (command === "inspect") {
   console.log(
     JSON.stringify({
-      id:
-        action === "agent-" + "a".repeat(32)
-          ? process.env.TEST_LEGACY === "mismatch"
-            ? "wrong-id"
-            : "legacy-id"
-          : "fixture-id",
+      id: "fixture-id",
       agent: "codex",
       host_mounts: [
         {
@@ -42,20 +37,9 @@ if (command === "ls") {
         "docker.io/sbx/codex@sha256:b9de8fb8388d7d8bbf13b46274d3e1df3819fe0d1037d9b53a4d7a2f5cf83cab",
       ],
       auth_mode: process.env.TEST_AUTH,
-      state:
-        action === "agent-" + "a".repeat(32) &&
-        (process.env.TEST_LEGACY === "stop-noop" ||
-          !fs.readFileSync(process.env.TEST_LOG, "utf8").includes(JSON.stringify(["stop", action])))
-          ? "running"
-          : "stopped",
+      state: "stopped",
     }),
   );
-} else if (
-  command === "stop" &&
-  action === "agent-" + "a".repeat(32) &&
-  process.env.TEST_LEGACY === "stop-failure"
-) {
-  process.exitCode = 1;
 } else if (command === "policy") {
   console.log(process.env.TEST_CHANGED_POLICY ? '{"rules":["changed"]}' : '{"rules":[]}');
 } else if (command === "port" && action === "ls") {

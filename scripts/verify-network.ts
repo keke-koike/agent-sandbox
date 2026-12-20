@@ -18,7 +18,7 @@ import {
   sbx,
   spawnSbx,
 } from "./sbx.ts";
-import { resolvePath } from "./project.ts";
+import { resolvePath } from "./workspace.ts";
 
 /**
  * UDP の connect で OS が選択した送信元 IP を取得する。パケットは送信しない。

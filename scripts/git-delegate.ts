@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { PROFILE_DIRECTORY } from "./project.ts";
+import { PROFILE_DIRECTORY, SANDBOX_NAME } from "./workspace.ts";
 import { guestCommandArgs, spawnSbx, spawnSbxPipe } from "./sbx.ts";
 import { githubRemote, pushGitBundle } from "./git-repository.ts";
 import type { GitPushTarget } from "./git-repository.ts";
@@ -77,10 +77,10 @@ export async function serveGitRequests(
 
 /** 共通 VMのセッションに紐づく Git 代行役を開始する。 */
 export async function startGitDelegate(
-  name: string,
   repositories: readonly string[],
   sessionSignal: AbortSignal,
 ) {
+  const name = SANDBOX_NAME;
   const targets = new Map(
     repositories.map((repository) => [
       validateRepository(repository),

@@ -18,7 +18,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { localNetworks } from "../scripts/network.ts";
-import { REPOSITORY, resolvePath } from "../scripts/project.ts";
+import { REPOSITORY, resolvePath } from "../scripts/workspace.ts";
 import { PRIVATE_NETWORKS } from "../scripts/sbx.ts";
 
 /**
@@ -79,7 +79,7 @@ syncBuiltinESMExports();
       disconnectBridge?: boolean;
       changeNetworkDuringBridge?: boolean;
       changeNetworkDuringInstall?: boolean;
-      legacy?: "running" | "mismatch" | "stop-failure" | "stop-noop";
+      legacy?: boolean;
     } = {},
   ) {
     writeFileSync(log, "");
@@ -103,7 +103,7 @@ syncBuiltinESMExports();
         TEST_NETWORK_CHANGE_DURING_INSTALL: options.changeNetworkDuringInstall
           ? changedNetwork
           : "",
-        TEST_LEGACY: options.legacy ?? "",
+        TEST_LEGACY: options.legacy ? "1" : "",
         TEST_UNREGISTERED: options.unregistered ? "1" : "",
         TEST_FAIL_GUEST: options.failGuest ? "1" : "",
         TEST_HOST_PROXY: options.hostProxy ?? "direct",
@@ -319,7 +319,7 @@ test("Git 許可先は独立して登録・表示・解除され、旧許可先�
   );
   const empty = cli("oauth · openai", "git-list");
   assert.equal(empty.result.status, 0, empty.result.stderr);
-  assert.match(empty.result.stdout, /Legacy.*old\/repo/i);
+  assert.equal(empty.result.stdout.trim(), "");
   assert.ok(!cli("oauth · openai", "run").calls.some((call) => call.includes("bridge")));
   assert.equal(
     cli("oauth · openai", "git-allow", ["https://github.com/owner/repo"]).result.status,
@@ -335,7 +335,7 @@ test("Git 許可先は独立して登録・表示・解除され、旧許可先�
   assert.equal(cli("oauth · openai", "git-allow", ["old/repo"]).result.status, 0);
   const registeredLegacy = cli("oauth · openai", "git-list").result.stdout;
   assert.match(registeredLegacy, /Allowed: old\/repo/);
-  assert.doesNotMatch(registeredLegacy, /Legacy \(not allowed\): old\/repo/);
+  assert.doesNotMatch(registeredLegacy, /Legacy/);
   assert.equal(cli("oauth · openai", "git-revoke", ["old/repo"]).result.status, 0);
   for (const command of ["run", "resume"]) {
     const enabled = cli("oauth · openai", command);
@@ -410,7 +410,7 @@ test("Git 代行役の起動失敗・切断・起動中のネットワーク変�
   }
 });
 
-test("旧 VM を停止してから projects を workspace に移行し、旧登録情報を保持する", (t) => {
+test("旧構成のファイルや VM に触れず、固定 workspace を準備する", (t) => {
   const { cli, recordPath, project } = createCliFixture(t);
   const oldPath = join(dirname(project), "projects");
   renameSync(project, oldPath);
@@ -418,63 +418,26 @@ test("旧 VM を停止してから projects を workspace に移行し、旧登�
   rmSync(recordPath);
   const legacyName = "agent-" + "a".repeat(32);
   const legacyRecord = join(dirname(recordPath), legacyName + ".json");
-  writeFileSync(
-    legacyRecord,
-    JSON.stringify({ id: "legacy-id", project: oldPath, gitRepository: "old/repo" }),
-  );
-  for (const legacy of ["mismatch", "stop-failure", "stop-noop"] as const) {
-    const { result, calls } = cli("oauth · openai", "prepare", [], { legacy, unregistered: true });
-    assert.equal(result.status, 1);
-    assert.equal(readFileSync(join(oldPath, "file"), "utf8"), "keep");
-    assert.equal(existsSync(project), false);
-    assert.ok(!calls.some((call) => call[0] === "create" || call[0] === "rm"));
-  }
+  const legacy = JSON.stringify({ id: "legacy-id", project: oldPath, gitRepository: "old/repo" });
+  writeFileSync(legacyRecord, legacy);
   const { result, calls } = cli("oauth · openai", "prepare", [], {
-    legacy: "running",
+    legacy: true,
     unregistered: true,
   });
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(readFileSync(join(project, "file"), "utf8"), "keep");
-  assert.equal(existsSync(oldPath), false);
-  assert.equal(existsSync(legacyRecord), true);
-  const stopped = calls.findIndex((call) => call[0] === "stop" && call[1] === legacyName);
-  const created = calls.findIndex((call) => call[0] === "create");
-  assert.ok(stopped >= 0 && created > stopped);
-  assert.ok(!calls.some((call) => call[0] === "rm"));
+  assert.equal(readFileSync(join(oldPath, "file"), "utf8"), "keep");
+  assert.equal(readFileSync(legacyRecord, "utf8"), legacy);
+  assert.ok(existsSync(project));
+  assert.ok(!existsSync(join(project, "file")));
+  assert.ok(!calls.some((call) => call.includes(legacyName)));
 });
 
-test("既存の移行先とパス参照を保護し、移行済み workspace を再利用する", (t) => {
-  const { cli, recordPath, project } = createCliFixture(t);
-  const oldPath = join(dirname(project), "projects");
-  mkdirSync(oldPath);
-  writeFileSync(join(oldPath, "file"), "old");
-  writeFileSync(join(project, "file"), "current");
-  rmSync(recordPath);
-  const prepare = () => cli("oauth · openai", "prepare", [], { unregistered: true });
-  assert.equal(prepare().result.status, 1);
-  assert.equal(readFileSync(join(oldPath, "file"), "utf8"), "old");
-  assert.equal(readFileSync(join(project, "file"), "utf8"), "current");
-  rmSync(join(project, "file"));
-  symlinkSync(join(oldPath, "file"), join(oldPath, "absolute"));
-  assert.equal(prepare().result.status, 1);
-  assert.equal(readFileSync(join(oldPath, "file"), "utf8"), "old");
-  rmSync(join(oldPath, "absolute"));
-  mkdirSync(join(oldPath, "git-data"));
-  writeFileSync(join(oldPath, ".git"), "gitdir: " + join(oldPath, "git-data") + "\n");
-  assert.equal(prepare().result.status, 1);
-  assert.equal(existsSync(join(oldPath, ".git")), true);
-  rmSync(join(oldPath, ".git"));
-  mkdirSync(join(oldPath, ".git"));
-  writeFileSync(join(oldPath, ".git", "config"), `[core]\n\tworktree = ${oldPath}\n`);
-  assert.equal(prepare().result.status, 1);
-  assert.equal(existsSync(join(oldPath, ".git", "config")), true);
-  rmSync(join(oldPath, ".git", "config"));
-  symlinkSync("file", join(oldPath, "relative"));
-  const migrated = prepare();
-  assert.equal(migrated.result.status, 0, migrated.result.stderr);
-  assert.equal(readFileSync(join(project, "relative"), "utf8"), "old");
-  assert.equal(existsSync(oldPath), false);
-  const again = cli("oauth · openai", "prepare");
-  assert.equal(again.result.status, 0, again.result.stderr);
-  assert.equal(readFileSync(join(project, "file"), "utf8"), "old");
+test("workspace 内の Git 設定が共有範囲外の作業ツリーを指す場合は起動を拒否する", (t) => {
+  const { cli, project } = createCliFixture(t);
+  mkdirSync(join(project, ".git"));
+  writeFileSync(join(project, ".git", "config"), `[core]\n\tworktree = ${dirname(project)}\n`);
+  const { result, calls } = cli("oauth · openai", "run");
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /outside the workspace/);
+  assert.ok(!calls.some((call) => call[0] === "run"));
 });
