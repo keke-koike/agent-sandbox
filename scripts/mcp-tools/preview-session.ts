@@ -6,7 +6,7 @@ import { openPreviewBridge } from "./preview-bridge.ts";
 /** セッション限定でホスト上の専用 MCP サーバーを登録・読み込みする。 */
 export async function openPreviewSession(
   expectedId: string,
-  publish: (port: number) => string,
+  publish: (port: number) => string | Promise<string>,
 ): Promise<{ close(): Promise<void> }> {
   const bridge = await openPreviewBridge(publish);
   const name = `agent-preview-${randomUUID()}`;

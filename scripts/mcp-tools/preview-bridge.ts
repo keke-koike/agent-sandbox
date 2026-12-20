@@ -12,12 +12,13 @@ type PreviewReply = { url: string } | { error: string };
 
 /** ホスト側の管理セッションにだけ到達する、公開要求専用のソケットを作る。 */
 export async function openPreviewBridge(
-  publish: (port: number) => string,
+  publish: (port: number) => string | Promise<string>,
 ): Promise<{ socketPath: string; close(): Promise<void> }> {
   const directory = mkdtempSync("/private/tmp/agent-preview-");
   const socketPath = join(directory, "preview.sock");
   const sockets = new Set<Socket>();
   let closing = false;
+  let pending = Promise.resolve();
   let closePromise: Promise<void> | undefined;
   const server = createServer((socket) => {
     if (closing) {
@@ -33,7 +34,9 @@ export async function openPreviewBridge(
     let replied = false;
     function reply(result: PreviewReply): void {
       replied = true;
-      socket.end(JSON.stringify(result) + "\n");
+      if (!socket.destroyed) {
+        socket.end(JSON.stringify(result) + "\n");
+      }
     }
     socket.on("data", (chunk: string) => {
       if (closing || replied) {
@@ -57,16 +60,21 @@ export async function openPreviewBridge(
         reply({ error: "Invalid preview request" });
         return;
       }
-      try {
-        reply({ url: publish(port) });
-      } catch (error) {
-        // 管理コマンドの詳細はホスト側で確認できるが、VM への応答には含めない。
-        console.error(
-          "Preview publication failed:",
-          error instanceof Error ? error.message : error,
-        );
-        reply({ error: "Preview publication failed" });
-      }
+      replied = true;
+      pending = pending.then(async () => {
+        if (closing || socket.destroyed) {
+          return;
+        }
+        try {
+          reply({ url: await publish(port) });
+        } catch (error) {
+          console.error(
+            "Preview publication failed:",
+            error instanceof Error ? error.message : error,
+          );
+          reply({ error: "Preview publication failed" });
+        }
+      });
     });
   });
   try {
@@ -84,9 +92,12 @@ export async function openPreviewBridge(
         for (const socket of sockets) {
           socket.destroy();
         }
-        closePromise = new Promise<void>((resolve, reject) => {
+        const closed = new Promise<void>((resolve, reject) => {
           server.close((error) => (error ? reject(error) : resolve()));
-        }).finally(() => rmSync(directory, { recursive: true, force: true }));
+        });
+        closePromise = Promise.all([closed, pending])
+          .then(() => {})
+          .finally(() => rmSync(directory, { recursive: true, force: true }));
       }
       return closePromise;
     },

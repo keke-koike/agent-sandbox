@@ -34,6 +34,7 @@ import {
 import type { SandboxDetails } from "./sbx.ts";
 import { localNetworks } from "./network.ts";
 import { startSession } from "./session.ts";
+import { withPreviewLock } from "./preview-lock.ts";
 import { verifyNetwork } from "./verify-network.ts";
 
 const PROFILE_RECORD_PATH = join(PROFILE_DIRECTORY, `${SANDBOX_NAME}.json`);
@@ -68,10 +69,17 @@ export async function executeProfileOperation(
 
   mkdirSync(PROFILE_DIRECTORY, { recursive: true, mode: 0o700 });
 
-  if (operation.command === "status" || operation.command === "stop") {
-    // 起動中のセッションを外部から確認・停止できるよう、この2操作はロックを取得しない。
+  if (operation.command === "status") {
     inspectRegisteredProfile();
-    sbx([operation.command === "status" ? "inspect" : "stop", SANDBOX_NAME]);
+    sbx(["inspect", SANDBOX_NAME]);
+    return;
+  }
+  if (operation.command === "stop") {
+    // セッション管理ロックを取得せず、公開処理が完了してから停止する。
+    await withPreviewLock(() => {
+      inspectRegisteredProfile();
+      sbx(["stop", SANDBOX_NAME]);
+    });
     return;
   }
 

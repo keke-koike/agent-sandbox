@@ -3,6 +3,7 @@ import { PreviewPorts } from "../mcp-tools/preview-ports.ts";
 import { openPreviewSession } from "../mcp-tools/preview-session.ts";
 import { isDeepStrictEqual } from "node:util";
 import { localNetworks } from "./network.ts";
+import { withPreviewLock } from "./preview-lock.ts";
 import { SANDBOX_NAME, WORKSPACE_DIRECTORY } from "./workspace.ts";
 import {
   checkAllowedCredentials,
@@ -69,7 +70,7 @@ export async function startSession(
     // セッション開始前の非同期処理中にも、ネットワーク変更の拒否を保持する。
     void networkChanged.catch(() => {});
     for (const port of ports) {
-      publisher.publishFixed(port);
+      await publisher.publishFixed(port, sessionAbort.signal);
     }
     const args = ["run", "--name", name, "--workdir", WORKSPACE_DIRECTORY];
     if (secrets.includes("github")) {
@@ -98,11 +99,15 @@ export async function startSession(
     }
     sessionAbort.signal.throwIfAborted();
     checkNetwork();
-    previewSession = await openPreviewSession(record.id, (port) => {
-      sessionAbort.signal.throwIfAborted();
-      checkNetwork();
-      return publisher.publishDynamic(port);
-    });
+    previewSession = await openPreviewSession(record.id, (port) =>
+      withPreviewLock(async () => {
+        sessionAbort.signal.throwIfAborted();
+        checkNetwork();
+        const url = await publisher.publishDynamic(port, sessionAbort.signal);
+        checkNetwork();
+        return url;
+      }, sessionAbort.signal),
+    );
     sessionAbort.signal.throwIfAborted();
     checkNetwork();
     if (command === "resume") {
@@ -134,7 +139,7 @@ export async function startSession(
       failures.push(error);
     }
     try {
-      publisher.releaseAll();
+      await publisher.releaseAll();
     } catch (error) {
       failures.push(error);
     }

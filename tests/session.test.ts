@@ -85,6 +85,8 @@ syncBuiltinESMExports();
       failUnpublish?: number;
       failRun?: boolean;
       replaceVm?: boolean;
+      changeNetworkDuringPublish?: boolean;
+      stopDuringPublish?: boolean;
     } = {},
   ) {
     writeFileSync(log, "");
@@ -111,10 +113,14 @@ syncBuiltinESMExports();
         TEST_FAIL_UNPUBLISH: String(options.failUnpublish ?? ""),
         TEST_FAIL_RUN: options.failRun ? "1" : "",
         TEST_REPLACE_VM: options.replaceVm ? "1" : "",
+        TEST_CHANGE_DURING_PUBLISH: options.changeNetworkDuringPublish ? "1" : "",
+        TEST_STOP_DURING_PUBLISH: options.stopDuringPublish ? "1" : "",
         TEST_NAME: name,
         TEST_PROJECT: project,
         TEST_AUTH: auth,
-        ...(options.changeNetwork || options.changeNetworkDuringSetup
+        ...(options.changeNetwork ||
+        options.changeNetworkDuringSetup ||
+        options.changeNetworkDuringPublish
           ? { NODE_OPTIONS: `--import=${preload}`, TEST_NETWORK_CHANGE: changedNetwork }
           : {}),
         TEST_NETWORK_CHANGE_DURING_SETUP: options.changeNetworkDuringSetup ? changedNetwork : "",
@@ -513,4 +519,37 @@ test("MCPやセッションの失敗時にも登録・ポート・VMの後始末
   assert.ok(
     !afterRun.some((call) => call[0] === "stop" || call[1] === "unpublish" || call[1] === "unload"),
   );
+});
+
+test("動的公開が遅延してもネットワーク変更で速やかに停止し後始末する", (t) => {
+  const { cli, name } = createCliFixture(t);
+  const started = performance.now();
+  const { result, calls, state } = cli("oauth · openai", "run", [], {
+    previewPorts: [5173],
+    changeNetworkDuringPublish: true,
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Host network changed/);
+  assert.ok(
+    performance.now() - started < 6000,
+    "network monitor must not wait for the slow publish",
+  );
+  assert.deepEqual(calls.at(-1), ["stop", name]);
+  assert.deepEqual(state.ports, []);
+  assert.deepEqual(state.loaded, []);
+});
+
+test("外部のstopと動的公開を直列化し停止後にVMを再起動しない", (t) => {
+  const { cli, name } = createCliFixture(t);
+  const { result, calls, state } = cli("oauth · openai", "run", [], {
+    previewPorts: [5173],
+    stopDuringPublish: true,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const publish = calls.findIndex((call) => call[1] === "publish");
+  const externalStop = calls.findIndex((call, index) => index > publish && call[0] === "stop");
+  assert.ok(externalStop > publish);
+  assert.deepEqual(calls.at(-1), ["stop", name]);
+  assert.deepEqual(state.ports, []);
+  assert.equal(state.status, "stopped");
 });

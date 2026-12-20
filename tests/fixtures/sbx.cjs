@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 const fs = require("node:fs");
 const net = require("node:net");
+const { spawn } = require("node:child_process");
+const { dirname, join } = require("node:path");
 const state = JSON.parse(fs.readFileSync(process.env.TEST_STATE, "utf8"));
 const save = () => fs.writeFileSync(process.env.TEST_STATE, JSON.stringify(state));
 const args = process.argv.slice(3);
@@ -88,10 +90,24 @@ if (command === "ls") {
         sandbox_port: port,
         protocol: "tcp4",
       };
-      state.ports.push(mapping);
-      state.status = "running";
-      save();
-      console.log(JSON.stringify([{ action: "published", ...mapping }]));
+      function finishPublish() {
+        state.ports.push(mapping);
+        state.status = "running";
+        save();
+        console.log(JSON.stringify([{ action: "published", ...mapping }]));
+      }
+      if (pieces.length === 1 && process.env.TEST_CHANGE_DURING_PUBLISH) {
+        fs.writeFileSync(process.env.TEST_NETWORK_CHANGE, "changed");
+        setTimeout(finishPublish, 8000);
+      } else if (pieces.length === 1 && process.env.TEST_STOP_DURING_PUBLISH) {
+        const stop = spawn(join(dirname(process.env.TEST_PROJECT), "sandbox.sh"), ["stop"], {
+          stdio: "ignore",
+        });
+        stop.unref();
+        setTimeout(finishPublish, 800);
+      } else {
+        finishPublish();
+      }
     } else if (action === "unpublish") {
       if (Number(process.env.TEST_FAIL_UNPUBLISH) === port) {
         process.exitCode = 1;
@@ -133,6 +149,15 @@ if (command === "ls") {
           throw new Error(String(result.error));
         }
         console.log(result.url);
+      }
+    }
+    if (process.env.TEST_STOP_DURING_PUBLISH) {
+      const deadline = Date.now() + 3000;
+      while (JSON.parse(fs.readFileSync(process.env.TEST_STATE, "utf8")).status !== "stopped") {
+        if (Date.now() > deadline) {
+          throw new Error("External stop did not complete after publication");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
       }
     }
     if (process.env.TEST_REPLACE_VM) {

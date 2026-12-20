@@ -1,5 +1,6 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
+import { promisify } from "node:util";
 
 // ホストへの合成ホスト名、プライベート IP、ループバックなどを拒否する。
 export const PRIVATE_NETWORKS = [
@@ -45,6 +46,19 @@ export function readSbx(args: string[]): string {
   return executeSbx(args, "pipe");
 }
 
+/** VMから要求された公開処理の間もネットワーク監視と中断を処理できるようにする。 */
+export async function readSbxAsync(args: string[], signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted();
+  const { stdout } = await promisify(execFile)("sbx", ["--no-input", ...args], {
+    env: sbxEnvironment,
+    encoding: "utf8",
+    timeout: 15_000,
+    killSignal: "SIGKILL",
+    signal,
+  });
+  return stdout.trim();
+}
+
 export type SandboxDetails = {
   id?: string;
   state?: string;
@@ -72,12 +86,32 @@ export function inspectSandboxWithIdentity(
   expectedId: string,
   read = readSbx,
 ): SandboxDetails {
-  const details = inspectSandbox(name, read);
+  return requireSandboxIdentity(inspectSandbox(name, read), name, expectedId);
+}
+
+function requireSandboxIdentity(
+  details: SandboxDetails,
+  name: string,
+  expectedId: string,
+): SandboxDetails {
   // 同じ名前で外部から作り直された sandbox を管理対象と誤認しない。
   if (!details.id || details.id !== expectedId) {
     throw new Error(`Sandbox identity changed: ${name}`);
   }
   return details;
+}
+
+export async function inspectSandboxWithIdentityAsync(
+  name: string,
+  expectedId: string,
+  read: (args: string[], signal?: AbortSignal) => string | Promise<string> = readSbxAsync,
+  signal?: AbortSignal,
+): Promise<SandboxDetails> {
+  return requireSandboxIdentity(
+    JSON.parse(await read(["inspect", name, "--format", "json"], signal)),
+    name,
+    expectedId,
+  );
 }
 
 /**

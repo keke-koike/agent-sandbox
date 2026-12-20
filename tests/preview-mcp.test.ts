@@ -101,3 +101,35 @@ test("実際のstdio MCP Clientからpublish_previewを呼び出せる", async (
   assert.equal(closed.isError, true);
   assert.deepEqual(called, [5173, 8080]);
 });
+
+test("ブリッジは終了中に処理中の要求を待ち、待機中の要求を公開しない", async () => {
+  let release!: () => void;
+  let started!: () => void;
+  const startedPromise = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const called: number[] = [];
+  const bridge = await openPreviewBridge(async (port) => {
+    called.push(port);
+    started();
+    await pending;
+    return "http://127.0.0.1:49153/";
+  });
+  const first = requestPreview(bridge.socketPath, 5173).catch(() => undefined);
+  await startedPromise;
+  const second = requestPreview(bridge.socketPath, 8080).catch(() => undefined);
+  const closing = bridge.close();
+  let closed = false;
+  void closing.then(() => {
+    closed = true;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(closed, false);
+  release();
+  await closing;
+  await Promise.all([first, second]);
+  assert.deepEqual(called, [5173]);
+});

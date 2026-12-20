@@ -52,7 +52,7 @@ function fixture() {
   return { publisher: new PreviewPorts("expected", read), calls, mappings, options };
 }
 
-test("MCPのポート入力は厳密な整数とportのみを受理する", () => {
+test("MCPのポート入力は厳密な整数とportのみを受理する", async () => {
   for (const port of [1, 65535, 5173]) {
     assert.equal(parsePreviewPort({ port }), port);
   }
@@ -71,17 +71,17 @@ test("MCPのポート入力は厳密な整数とportのみを受理する", () =
     assert.throws(() => parsePreviewPort(invalid), /port/i);
   }
   const { publisher, calls } = fixture();
-  assert.throws(() => publisher.publishDynamic(0), /port/i);
+  await assert.rejects(publisher.publishDynamic(0), /port/i);
   assert.deepEqual(calls, []);
 });
 
-test("固定ポートと動的ポートを公開し同一ポートを再利用する", () => {
+test("固定ポートと動的ポートを公開し同一ポートを再利用する", async () => {
   const { publisher, calls, mappings } = fixture();
-  assert.equal(publisher.publishFixed(3000), "http://127.0.0.1:3000/");
-  assert.equal(publisher.publishDynamic(3000), "http://127.0.0.1:3000/");
-  assert.equal(publisher.publishDynamic(5173), "http://127.0.0.1:49153/");
-  assert.equal(publisher.publishDynamic(5173), "http://127.0.0.1:49153/");
-  assert.equal(publisher.publishDynamic(8080), "http://127.0.0.1:49154/");
+  assert.equal(await publisher.publishFixed(3000), "http://127.0.0.1:3000/");
+  assert.equal(await publisher.publishDynamic(3000), "http://127.0.0.1:3000/");
+  assert.equal(await publisher.publishDynamic(5173), "http://127.0.0.1:49153/");
+  assert.equal(await publisher.publishDynamic(5173), "http://127.0.0.1:49153/");
+  assert.equal(await publisher.publishDynamic(8080), "http://127.0.0.1:49154/");
   assert.deepEqual(
     calls.filter((call) => call[1] === "publish"),
     [
@@ -90,7 +90,7 @@ test("固定ポートと動的ポートを公開し同一ポートを再利用�
       ["port", "publish", "agent-workspace", "8080/tcp4", "--json"],
     ],
   );
-  publisher.releaseAll();
+  await publisher.releaseAll();
   assert.deepEqual(mappings, []);
   assert.deepEqual(
     calls.filter((call) => call[1] === "unpublish"),
@@ -102,21 +102,21 @@ test("固定ポートと動的ポートを公開し同一ポートを再利用�
   );
 });
 
-test("別VMや停止VMへの動的操作、管理外の公開を拒否する", () => {
+test("別VMや停止VMへの動的操作、管理外の公開を拒否する", async () => {
   const { publisher, calls, options, mappings } = fixture();
   options.id = "other";
-  assert.throws(() => publisher.publishDynamic(5173), /identity changed/);
+  await assert.rejects(publisher.publishDynamic(5173), /identity changed/);
   options.id = "expected";
   options.state = "stopped";
-  assert.throws(() => publisher.publishDynamic(5173), /running/);
+  await assert.rejects(publisher.publishDynamic(5173), /running/);
   options.state = "running";
   mappings.push({ host_ip: "127.0.0.1", host_port: 5555, sandbox_port: 5173, protocol: "tcp4" });
-  assert.throws(() => publisher.publishDynamic(5173), /managed/);
-  publisher.releaseAll();
+  await assert.rejects(publisher.publishDynamic(5173), /managed/);
+  await publisher.releaseAll();
   assert.ok(!calls.some((call) => call[1] === "publish" || call[1] === "unpublish"));
 });
 
-test("公開出力が不正または公開後のコマンドが失敗しても後始末する", () => {
+test("公開出力が不正または公開後のコマンドが失敗しても後始末する", async () => {
   const mapping = { host_ip: "127.0.0.1", host_port: 49153, sandbox_port: 5173, protocol: "tcp4" };
   for (const output of [
     "invalid",
@@ -128,29 +128,29 @@ test("公開出力が不正または公開後のコマンドが失敗しても�
   ]) {
     const { publisher, mappings, options } = fixture();
     options.output = output;
-    assert.throws(() => publisher.publishDynamic(5173));
-    publisher.releaseAll();
+    await assert.rejects(publisher.publishDynamic(5173));
+    await publisher.releaseAll();
     assert.deepEqual(mappings, []);
   }
   const { publisher, mappings, options } = fixture();
   options.publishError = true;
-  assert.throws(() => publisher.publishDynamic(5173), /publish failed/);
-  publisher.releaseAll();
+  await assert.rejects(publisher.publishDynamic(5173), /publish failed/);
+  await publisher.releaseAll();
   assert.deepEqual(mappings, []);
 });
 
-test("解除に失敗しても残りのポートを解除し別VMへの操作は拒否する", () => {
+test("解除に失敗しても残りのポートを解除し別VMへの操作は拒否する", async () => {
   const { publisher, mappings, options, calls } = fixture();
-  publisher.publishDynamic(5173);
-  publisher.publishDynamic(8080);
+  await publisher.publishDynamic(5173);
+  await publisher.publishDynamic(8080);
   options.unpublishFailure = 5173;
-  assert.throws(() => publisher.releaseAll(), /preview port/);
+  await assert.rejects(publisher.releaseAll(), /preview port/);
   assert.deepEqual(
     mappings.map((mapping) => mapping.sandbox_port),
     [5173],
   );
   options.id = "other";
   const before = calls.length;
-  assert.throws(() => publisher.releaseAll(), /identity changed/);
+  await assert.rejects(publisher.releaseAll(), /identity changed/);
   assert.ok(!calls.slice(before).some((call) => call[1] === "unpublish"));
 });
