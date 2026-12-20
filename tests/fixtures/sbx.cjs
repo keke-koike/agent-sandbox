@@ -85,6 +85,9 @@ if (command === "ls") {
     save();
     if (process.env.TEST_FAIL_MCP === "add") {
       process.exitCode = 1;
+    } else if (process.env.TEST_NETWORK_CHANGE_DURING_MCP_ADD) {
+      fs.writeFileSync(process.env.TEST_NETWORK_CHANGE_DURING_MCP_ADD, "changed");
+      setTimeout(() => {}, 8000);
     } else {
       // 実際の sbx と同様、登録時点で MCP サーバーに接続してツールを発見する。
       withMcpClient(registration, false, async (client) => {

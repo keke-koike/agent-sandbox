@@ -79,6 +79,7 @@ syncBuiltinESMExports();
       globalSecrets?: string[];
       sandboxSecrets?: string[];
       changeNetworkDuringSetup?: boolean;
+      changeNetworkDuringMcpAdd?: boolean;
       legacy?: boolean;
       previewPorts?: number[];
       failMcp?: "add" | "load" | "unload";
@@ -120,10 +121,12 @@ syncBuiltinESMExports();
         TEST_AUTH: auth,
         ...(options.changeNetwork ||
         options.changeNetworkDuringSetup ||
+        options.changeNetworkDuringMcpAdd ||
         options.changeNetworkDuringPublish
           ? { NODE_OPTIONS: `--import=${preload}`, TEST_NETWORK_CHANGE: changedNetwork }
           : {}),
         TEST_NETWORK_CHANGE_DURING_SETUP: options.changeNetworkDuringSetup ? changedNetwork : "",
+        TEST_NETWORK_CHANGE_DURING_MCP_ADD: options.changeNetworkDuringMcpAdd ? changedNetwork : "",
         TEST_LEGACY: options.legacy ? "1" : "",
         TEST_UNREGISTERED: options.unregistered ? "1" : "",
         TEST_FAIL_GUEST: options.failGuest ? "1" : "",
@@ -544,6 +547,22 @@ test("動的公開が遅延してもネットワーク変更で速やかに停�
   assert.deepEqual(calls.at(-1), ["stop", name]);
   assert.deepEqual(state.ports, []);
   assert.deepEqual(state.loaded, []);
+});
+
+test("MCP登録が遅延してもネットワーク変更で中断し後始末する", (t) => {
+  const { cli, name } = createCliFixture(t);
+  const started = performance.now();
+  const { result, calls, state } = cli("oauth · openai", "run", ["--port", "3000"], {
+    changeNetworkDuringMcpAdd: true,
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Host network changed/);
+  assert.ok(performance.now() - started < 6000, "registration must be cancelled promptly");
+  assert.ok(!calls.some((call) => call[0] === "run"));
+  assert.deepEqual(calls.at(-1), ["stop", name]);
+  assert.deepEqual(state.registry, {});
+  assert.deepEqual(state.loaded, []);
+  assert.deepEqual(state.ports, []);
 });
 
 test("外部のstopと動的公開を直列化し停止後にVMを再起動しない", (t) => {

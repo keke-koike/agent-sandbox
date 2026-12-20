@@ -47,7 +47,7 @@ export async function startSession(
   const interrupt = () => {
     interrupted = true;
     child?.kill();
-    sessionAbort.abort(new Error("Codex session interrupted"));
+    sessionAbort.abort();
   };
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", interrupt);
@@ -129,11 +129,7 @@ export async function startSession(
       throw new Error(`Codex session exited with status ${signal ?? status}`);
     }
   } catch (error) {
-    failures.push(
-      sessionAbort.signal.aborted && error instanceof Error && error.name === "AbortError"
-        ? sessionAbort.signal.reason
-        : error,
-    );
+    failures.push(error);
   } finally {
     // 受付を終了してから公開を解除する。個別の失敗でも残りの後始末を試みる。
     clearInterval(monitor);
@@ -141,23 +137,25 @@ export async function startSession(
     if (child && child.exitCode === null && child.signalCode === null) {
       child.kill();
     }
-    const actions = [
-      () => previewSession?.close(),
-      () => publisher.releaseAll(),
-      () => {
-        inspectSandboxWithIdentity(name, record.id);
-        sbx(["stop", name]);
-      },
-    ];
-    for (const action of actions) {
-      try {
-        await action();
-      } catch (error) {
-        failures.push(error);
-      }
+    try {
+      await previewSession?.close();
+    } catch (error) {
+      failures.push(error);
     }
-    process.off("SIGINT", interrupt);
-    process.off("SIGTERM", interrupt);
+    try {
+      await publisher.releaseAll();
+    } catch (error) {
+      failures.push(error);
+    }
+    try {
+      inspectSandboxWithIdentity(name, record.id);
+      sbx(["stop", name]);
+    } catch (error) {
+      failures.push(error);
+    } finally {
+      process.off("SIGINT", interrupt);
+      process.off("SIGTERM", interrupt);
+    }
   }
   if (failures.length === 1) {
     throw failures[0];
