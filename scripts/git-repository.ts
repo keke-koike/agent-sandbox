@@ -1,9 +1,8 @@
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { decodePushRequest, repositoryFromPushUrls, validateRepository } from "./git-protocol.ts";
+import { decodePushRequest, validateRepository } from "./git-protocol.ts";
 
 /** ホストで確定した接続先と共有範囲外の作業領域。 */
 export type GitPushTarget = { remote: string; storage: string };
@@ -23,37 +22,6 @@ function gitEnvironment(): NodeJS.ProcessEnv {
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_TERMINAL_PROMPT: "0",
   };
-}
-
-/** ホストでの登録時に origin の明示的な push URL を一度だけ取得する。 */
-export function originGitRepository(project: string): string {
-  if (!existsSync(join(project, ".git"))) {
-    throw new Error("Project must have its own Git repository");
-  }
-  function config(key: string): string[] {
-    try {
-      return execFileSync(
-        "/usr/bin/git",
-        ["config", "--local", "--no-includes", "--null", "--get-all", key],
-        {
-          cwd: project,
-          env: gitEnvironment(),
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "pipe"],
-        },
-      )
-        .split("\0")
-        .slice(0, -1);
-    } catch (error) {
-      if ((error as { status?: number }).status === 1) {
-        return [];
-      }
-      throw new Error("Unable to read the project's origin configuration");
-    }
-  }
-  const pushUrls = config("remote.origin.pushurl");
-  const urls = pushUrls.length ? pushUrls : config("remote.origin.url");
-  return repositoryFromPushUrls(urls);
 }
 
 /** ゲストのリクエストからはブランチ名と Git bundle だけを受け取る。 */

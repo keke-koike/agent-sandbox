@@ -2,6 +2,7 @@ import { once } from "node:events";
 import { isDeepStrictEqual } from "node:util";
 import { startGitDelegate } from "./git-delegate.ts";
 import { localNetworks } from "./network.ts";
+import { WORKSPACE_DIRECTORY } from "./project.ts";
 import {
   checkOpenAiCredentialsOnly,
   inspectSandboxWithIdentity,
@@ -67,7 +68,7 @@ export async function startSession(
       sbx(["port", "publish", name, mapping]);
       publishedMappings.push(mapping);
     }
-    const args = ["run", "--name", name];
+    const args = ["run", "--name", name, "--workdir", WORKSPACE_DIRECTORY];
     if (record.gitRepositories.length) {
       delegate = await Promise.race([
         startGitDelegate(name, record.gitRepositories, sessionAbort.signal),

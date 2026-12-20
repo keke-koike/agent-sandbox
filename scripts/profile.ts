@@ -12,7 +12,12 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { PROFILE_DIRECTORY, profileName, resolvePath, validateProject } from "./project.ts";
+import {
+  PROFILE_DIRECTORY,
+  SANDBOX_NAME,
+  WORKSPACE_DIRECTORY,
+  validateWorkspace,
+} from "./project.ts";
 import {
   checkOpenAiCredentialsOnly,
   checkSbx,
@@ -29,7 +34,7 @@ import {
 import type { SandboxDetails } from "./sbx.ts";
 import { localNetworks } from "./network.ts";
 import { startSession } from "./session.ts";
-import { originGitRepository } from "./git-repository.ts";
+import { validateRepository } from "./git-protocol.ts";
 import { verifyNetwork } from "./verify-network.ts";
 
 const CODEX_KIT =
@@ -38,22 +43,17 @@ const CODEX_KIT =
 // 作成時に確認した sandbox の識別子と通信設定をホスト側に保存する。
 type Profile = {
   id: string;
-  project: string;
+  workspace: string;
   networks: string[];
   policy: unknown;
-  gitRepository?: string;
 };
 type LockedOperation =
-  | { command: "run" | "resume"; path: string; ports: number[]; gitEnabled?: boolean }
-  | { command: "prepare"; path: string; gitEnabled?: boolean }
-  | { command: "refresh-network" | "cache-clear"; path: string }
-  | { command: "reset"; path: string; confirmed: boolean };
+  | { command: "run" | "resume"; ports: number[] }
+  | { command: "prepare" | "refresh-network" | "cache-clear" | "git-list" }
+  | { command: "git-allow" | "git-revoke"; repository: string }
+  | { command: "reset"; confirmed: boolean };
 
-/** 専用プロファイルに対して実行できる操作と、操作ごとに必要な入力。 */
-export type ProfileOperation =
-  | LockedOperation
-  | { command: "status"; path: string }
-  | { command: "stop"; path: string };
+export type ProfileOperation = LockedOperation | { command: "status" } | { command: "stop" };
 
 /**
  * 専用プロファイルの管理操作を実行する。
@@ -67,8 +67,8 @@ export async function executeProfileOperation(
   }
 
   mkdirSync(PROFILE_DIRECTORY, { recursive: true, mode: 0o700 });
-  const project = resolvePath(operation.path);
-  const name = profileName(project);
+  const project = WORKSPACE_DIRECTORY;
+  const name = SANDBOX_NAME;
 
   if (operation.command === "status" || operation.command === "stop") {
     // 起動中のセッションを外部から確認・停止できるよう、この2操作はロックを取得しない。
@@ -96,6 +96,14 @@ async function executeLockedOperation(
   project: string,
   name: string,
 ): Promise<string | undefined> {
+  if (operation.command === "git-list") {
+    printGitRepositories();
+    return;
+  }
+  if (operation.command === "git-allow" || operation.command === "git-revoke") {
+    changeGitRepositories(operation.command, operation.repository);
+    return;
+  }
   if (operation.command === "reset") {
     resetProfile(name, project);
     return;
@@ -105,22 +113,7 @@ async function executeLockedOperation(
     return;
   }
 
-  const { name: preparedName, record } = prepareProfile(project);
-  if ("gitEnabled" in operation && operation.gitEnabled !== undefined) {
-    if (operation.gitEnabled) {
-      const repository = originGitRepository(project);
-      if (record.gitRepository && record.gitRepository !== repository) {
-        throw new Error(
-          "Origin differs from the registered Git destination; disable Git delegation before re-registering",
-        );
-      }
-      record.gitRepository = repository;
-      console.log(`Git delegation registered for ${repository}`);
-    } else {
-      delete record.gitRepository;
-    }
-    saveProfile(preparedName, record);
-  }
+  const { name: preparedName, record } = prepareProfile();
   switch (operation.command) {
     case "prepare":
       sbx(["inspect", preparedName]);
@@ -132,7 +125,7 @@ async function executeLockedOperation(
     case "resume":
       await startSession(
         preparedName,
-        { ...record, gitRepositories: record.gitRepository ? [record.gitRepository] : [] },
+        { ...record, gitRepositories: loadGitRepositories() },
         operation.command,
         operation.ports,
       );
@@ -193,8 +186,8 @@ function inspectRegisteredProfile(
   project: string,
 ): { record: Profile; details: SandboxDetails } {
   const record = loadProfile(name);
-  if (record.project !== project) {
-    throw new Error("Registered project path differs");
+  if (record.workspace !== project) {
+    throw new Error("Registered workspace path differs");
   }
   return { record, details: inspectSandboxWithIdentity(name, record.id) };
 }
@@ -208,31 +201,55 @@ function resetProfile(name: string, project: string): void {
   unlinkSync(recordPath(name));
 }
 
-/**
- * 専用プロファイルの状態を一時ファイル経由で保存する。
- */
-function saveProfile(name: string, record: Profile): void {
-  // 書き込み途中の JSON が登録済みファイルとして残らないよう、完成後に置き換える。
-  const temporary = join(PROFILE_DIRECTORY, `${name}.tmp`);
+/** 管理情報を一時ファイル経由で原子的に保存する。 */
+function saveRecord(path: string, record: unknown): void {
+  const temporary = path + ".tmp";
   writeFileSync(temporary, JSON.stringify(record, null, 2) + "\n", { mode: 0o600 });
-  renameSync(temporary, recordPath(name));
+  renameSync(temporary, path);
 }
 
-/**
- * 他の登録済み専用プロファイルを停止し、管理対象の VM が同時に動作しないようにする。
- */
-function stopOtherProfiles(name: string): void {
-  const existing = listSandboxNames();
+function saveProfile(name: string, record: Profile): void {
+  saveRecord(recordPath(name), record);
+}
+
+const GIT_REPOSITORIES_PATH = join(PROFILE_DIRECTORY, "git-repositories.json");
+
+function loadGitRepositories(): string[] {
+  if (!existsSync(GIT_REPOSITORIES_PATH)) {
+    return [];
+  }
+  const repositories: unknown = JSON.parse(readFileSync(GIT_REPOSITORIES_PATH, "utf8"));
+  if (
+    !Array.isArray(repositories) ||
+    repositories.some((repository) => typeof repository !== "string")
+  ) {
+    throw new Error("Invalid Git repository allowlist");
+  }
+  return [...new Set(repositories.map(validateRepository))].sort();
+}
+
+function changeGitRepositories(command: "git-allow" | "git-revoke", input: string): void {
+  const repository = validateRepository(input);
+  const repositories = new Set(loadGitRepositories());
+  if (command === "git-allow") {
+    repositories.add(repository);
+  } else {
+    repositories.delete(repository);
+  }
+  saveRecord(GIT_REPOSITORIES_PATH, [...repositories].sort());
+}
+
+function printGitRepositories(): void {
+  for (const repository of loadGitRepositories()) {
+    console.log(`Allowed: ${repository}`);
+  }
   for (const file of readdirSync(PROFILE_DIRECTORY)) {
     if (!/^agent-[a-f0-9]{32}\.json$/.test(file)) {
       continue;
     }
-    const otherName = file.slice(0, -".json".length);
-    if (otherName !== name && existing.has(otherName)) {
-      const details = inspectSandboxWithIdentity(otherName, loadProfile(otherName).id);
-      if (details.state !== "stopped") {
-        sbx(["stop", otherName]);
-      }
+    const legacy = JSON.parse(readFileSync(join(PROFILE_DIRECTORY, file), "utf8"));
+    if (legacy.gitRepository) {
+      console.log(`Legacy (not allowed): ${validateRepository(legacy.gitRepository)}`);
     }
   }
 }
@@ -253,11 +270,11 @@ function verifyCurrentPolicy(name: string, record: Profile): void {
 /**
  * 許可プロジェクトの専用プロファイルを準備する。登録済みなら再検査し、未登録なら新規作成する。
  */
-function prepareProfile(path: string): { name: string; record: Profile } {
+function prepareProfile(): { name: string; record: Profile } {
   checkHostSettings();
-  const project = validateProject(path);
-  const name = profileName(project);
-  stopOtherProfiles(name);
+  mkdirSync(WORKSPACE_DIRECTORY, { recursive: true, mode: 0o700 });
+  const project = validateWorkspace();
+  const name = SANDBOX_NAME;
   const record = existsSync(recordPath(name))
     ? prepareExistingProfile(name, project)
     : createProfile(name, project);
@@ -301,7 +318,7 @@ function createProfile(name: string, project: string): Profile {
     sbx(["policy", "allow", "network", "--sandbox", name, "**"]);
     runGuest(name, readFileSync(join(import.meta.dirname, "install_dev_tools.sh"), "utf8"));
     runGuest(name, 'test -z "${SSH_AUTH_SOCK:-}"; codex --version');
-    const record = { id: details.id, project, networks, policy: currentPolicy(name) };
+    const record = { id: details.id, workspace: project, networks, policy: currentPolicy(name) };
     saveProfile(name, record);
     return record;
   } finally {
@@ -320,11 +337,10 @@ function createProfile(name: string, project: string): Profile {
 async function refreshNetwork(name: string, project: string): Promise<void> {
   const { record, details } = inspectRegisteredProfile(name, project);
   checkHostSettings();
-  validateProject(project);
+  validateWorkspace();
   checkSandboxConfiguration(details, project);
   sbx(["stop", name]);
   verifyCurrentPolicy(name, record);
-  stopOtherProfiles(name);
   const networks = localNetworks();
   // 使い捨て VM の結果が現在のネットワークに対応している場合だけ設定を更新する。
   await verifyNetwork();

@@ -1,18 +1,10 @@
 import assert from "node:assert/strict";
-import {
-  existsSync,
-  mkdtempSync,
-  mkdirSync,
-  writeFileSync,
-  symlinkSync,
-  linkSync,
-  rmSync,
-} from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, linkSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
-import { profileName, resolvePath, validateProject } from "../scripts/project.ts";
+import { resolvePath, validateWorkspaceDirectory } from "../scripts/project.ts";
 
 /**
  * プロジェクトと共有範囲外のディレクトリを作成し、テスト終了時に削除する。
@@ -27,35 +19,29 @@ function fixture(t: TestContext) {
   return { directory, project, outside };
 }
 
-test("同一の許可プロジェクトは別名で指定しても同じ専用プロファイルを使い、別のプロジェクトは区別する", (t) => {
-  const { directory, project, outside } = fixture(t);
+test("共通 workspace は複数プロジェクトと内部リンクを許可し、ルートのリンクを拒否する", (t) => {
+  const { directory, project } = fixture(t);
   const alias = join(directory, "alias");
   symlinkSync(project, alias);
-  writeFileSync(join(project, "source"), "fixture");
-  symlinkSync("source", join(project, "link"));
-  symlinkSync("future-file", join(project, "dangling"));
-  assert.equal(validateProject(alias), project);
-  assert.equal(profileName(validateProject(alias)), profileName(project));
-  const sameBasename = join(outside, "project with spaces");
-  mkdirSync(sameBasename);
-  assert.notEqual(profileName(validateProject(sameBasename)), profileName(project));
-  const caseAlias = join(directory, "PROJECT WITH SPACES");
-  if (existsSync(caseAlias)) {
-    assert.equal(validateProject(caseAlias), project);
-  }
+  mkdirSync(join(project, "first"));
+  mkdirSync(join(project, "second"));
+  writeFileSync(join(project, "first", "source"), "fixture");
+  symlinkSync("first/source", join(project, "link"));
+  assert.equal(validateWorkspaceDirectory(project), project);
+  assert.throws(() => validateWorkspaceDirectory(alias), /workspace.*directory/i);
 });
 
 test("共有範囲外へのシンボリックリンクとハードリンクを拒否する", (t) => {
   const { project, outside } = fixture(t);
   symlinkSync(outside, join(project, "external"));
-  assert.throws(() => validateProject(project), /outside the project/);
+  assert.throws(() => validateWorkspaceDirectory(project), /outside the project/);
   rmSync(join(project, "external"));
   symlinkSync(join(outside, "missing"), join(project, "dangling"));
-  assert.throws(() => validateProject(project), /outside the project/);
+  assert.throws(() => validateWorkspaceDirectory(project), /outside the project/);
   rmSync(join(project, "dangling"));
   writeFileSync(join(outside, "file"), "fixture");
   linkSync(join(outside, "file"), join(project, "hardlink"));
-  assert.throws(() => validateProject(project), /Hard-linked/);
+  assert.throws(() => validateWorkspaceDirectory(project), /Hard-linked/);
 });
 
 test("シンボリックリンクに続くパスはリンク先を基準に解決する", (t) => {
@@ -76,24 +62,24 @@ test("Git の管理データが許可プロジェクトの共有範囲外を参�
   const git = join(project, "git-data");
   mkdirSync(git);
   writeFileSync(entry, `gitdir: ${outside}\n`);
-  assert.throws(() => validateProject(project), /outside the project/);
+  assert.throws(() => validateWorkspaceDirectory(project), /outside the project/);
   writeFileSync(entry, "gitdir: git-data\n");
-  assert.equal(validateProject(project), project);
+  assert.equal(validateWorkspaceDirectory(project), project);
   writeFileSync(join(git, "commondir"), outside);
-  assert.throws(() => validateProject(project), /outside the project/);
+  assert.throws(() => validateWorkspaceDirectory(project), /outside the project/);
   rmSync(join(git, "commondir"));
   const info = join(git, "objects", "info");
   mkdirSync(info, { recursive: true });
   writeFileSync(join(info, "alternates"), outside + "\n");
-  assert.throws(() => validateProject(project), /outside the project/);
+  assert.throws(() => validateWorkspaceDirectory(project), /outside the project/);
   rmSync(join(info, "alternates"));
   rmSync(entry);
   symlinkSync(git, entry);
-  assert.throws(() => validateProject(project), /Symlinked Git/);
+  assert.throws(() => validateWorkspaceDirectory(project), /Symlinked Git/);
 });
 
 test("ホームディレクトリ、ルートディレクトリ、管理リポジトリの共有を拒否する", () => {
   for (const path of [homedir(), "/", new URL("..", import.meta.url).pathname]) {
-    assert.throws(() => validateProject(path), /protected directories/);
+    assert.throws(() => validateWorkspaceDirectory(resolvePath(path)), /protected directories/);
   }
 });

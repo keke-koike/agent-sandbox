@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   existsSync,
   lstatSync,
@@ -13,6 +12,8 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export const REPOSITORY = realpathSync.native(resolve(import.meta.dirname, ".."));
 export const PROFILE_DIRECTORY = join(REPOSITORY, ".profiles");
+export const WORKSPACE_DIRECTORY = join(REPOSITORY, "workspace");
+export const SANDBOX_NAME = "agent-workspace";
 
 /**
  * パスが指定ディレクトリ自身またはその配下にあるか判定する。兄弟ディレクトリとの前方一致は許容しない。
@@ -149,12 +150,12 @@ function checkGitEntry(path: string, project: string): void {
 /**
  * 許可プロジェクトの実パスと共有可能性を検証し、専用プロファイルの識別に使う実パスを返す。
  */
-export function validateProject(path: string): string {
-  const project = resolvePath(path);
-  const metadata = statSync(project);
-  if (!metadata.isDirectory()) {
-    throw new Error(`Not a directory: ${project}`);
+export function validateWorkspaceDirectory(path: string): string {
+  const metadata = lstatSync(path);
+  if (!metadata.isDirectory() || resolvePath(path) !== path) {
+    throw new Error(`Workspace must be a regular directory: ${path}`);
   }
+  const project = path;
   checkProjectLocation(project);
   checkProjectContents(project, metadata.dev);
   return project;
@@ -171,13 +172,6 @@ function checkProjectLocation(project: string): void {
   const home = resolvePath(homedir());
   if (isWithinDirectory(home, project) || isWithinDirectory(REPOSITORY, project)) {
     throw new Error(`Project encloses protected directories: ${project}`);
-  }
-  const projects = join(REPOSITORY, "projects");
-  if (
-    isWithinDirectory(project, REPOSITORY) &&
-    (project === projects || !isWithinDirectory(project, projects))
-  ) {
-    throw new Error(`Project is inside the sandbox management repository: ${project}`);
   }
   for (const name of [".ssh", ".codex", ".aws", ".docker", ".config", "Library"]) {
     if (isWithinDirectory(project, resolvePath(join(home, name)))) {
@@ -226,9 +220,7 @@ function checkProjectContents(project: string, projectDevice: number): void {
   }
 }
 
-/**
- * 正規化済みのプロジェクトパスから安定した専用プロファイル名を生成する。
- */
-export function profileName(project: string): string {
-  return `agent-${createHash("sha256").update(project).digest("hex").slice(0, 32)}`;
+/** 固定の共有範囲を検証する。 */
+export function validateWorkspace(): string {
+  return validateWorkspaceDirectory(WORKSPACE_DIRECTORY);
 }

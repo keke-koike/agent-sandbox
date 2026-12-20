@@ -17,9 +17,8 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { localNetworks } from "../scripts/network.ts";
-import { profileName, REPOSITORY, resolvePath } from "../scripts/project.ts";
+import { REPOSITORY, resolvePath } from "../scripts/project.ts";
 import { PRIVATE_NETWORKS } from "../scripts/sbx.ts";
-import { git } from "./fixtures/git.ts";
 
 /**
  * 管理リポジトリと sbx のスタブを一時ディレクトリに用意して、実際の CLI を検証できるようにする。
@@ -28,7 +27,7 @@ function createCliFixture(t: TestContext) {
   const directory = resolvePath(mkdtempSync(join(tmpdir(), "agent-session-test-")));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const repository = join(directory, "management");
-  const project = join(directory, "project");
+  const project = join(repository, "workspace");
   const bin = join(directory, "bin");
   const log = join(directory, "log");
   const changedNetwork = join(directory, "network-changed");
@@ -39,12 +38,12 @@ function createCliFixture(t: TestContext) {
   cpSync(join(REPOSITORY, "scripts"), join(repository, "scripts"), { recursive: true });
   cpSync(join(REPOSITORY, "sandbox.sh"), join(repository, "sandbox.sh"));
   symlinkSync(join(REPOSITORY, "node_modules"), join(repository, "node_modules"));
-  const name = profileName(project);
+  const name = "agent-workspace";
   const policy = { rules: [] };
   const recordPath = join(repository, ".profiles", `${name}.json`);
   writeFileSync(
     recordPath,
-    JSON.stringify({ id: "fixture-id", project, networks: localNetworks(), policy }),
+    JSON.stringify({ id: "fixture-id", workspace: project, networks: localNetworks(), policy }),
   );
   writeFileSync(
     preload,
@@ -83,7 +82,7 @@ syncBuiltinESMExports();
   ) {
     writeFileSync(log, "");
     rmSync(changedNetwork, { force: true });
-    const result = spawnSync(join(repository, "sandbox.sh"), [command, project, ...args], {
+    const result = spawnSync(join(repository, "sandbox.sh"), [command, ...args], {
       env: {
         ...process.env,
         PATH: `${bin}:${process.env.PATH}`,
@@ -122,7 +121,7 @@ syncBuiltinESMExports();
 }
 
 test("OAuth 未設定時の起動を拒否し、セッション終了時やネットワーク変更時にポートを解除して VM を停止する", (t) => {
-  const { cli, name } = createCliFixture(t);
+  const { cli, name, project } = createCliFixture(t);
   const denied = cli("none", "run", ["--port", "3000"]);
   assert.equal(denied.result.status, 1);
   assert.match(denied.result.stderr, /OAuth is required/);
@@ -136,7 +135,14 @@ test("OAuth 未設定時の起動を拒否し、セッション終了時やネ�
     );
     assert.deepEqual(relevant, [
       ["port", "publish", name, "127.0.0.1:3000:3000/tcp4"],
-      ["run", "--name", name, ...(command === "resume" ? ["--", "resume"] : [])],
+      [
+        "run",
+        "--name",
+        name,
+        "--workdir",
+        project,
+        ...(command === "resume" ? ["--", "resume"] : []),
+      ],
       ["port", "unpublish", name, "127.0.0.1:3000:3000/tcp4"],
     ]);
     assert.deepEqual(calls.at(-1), ["stop", name]);
@@ -149,7 +155,10 @@ test("OAuth 未設定時の起動を拒否し、セッション終了時やネ�
 });
 
 test("登録済み専用プロファイルのリセットには明示的な確認を要求する", (t) => {
-  const { cli, name, recordPath } = createCliFixture(t);
+  const { cli, name, recordPath, project } = createCliFixture(t);
+  const listPath = join(dirname(recordPath), "git-repositories.json");
+  writeFileSync(listPath, JSON.stringify(["owner/repo"]));
+  writeFileSync(join(project, "file"), "keep");
 
   const denied = cli("oauth · openai", "reset");
   assert.equal(denied.result.status, 1);
@@ -161,6 +170,8 @@ test("登録済み専用プロファイルのリセットには明示的な確�
   assert.equal(reset.result.status, 0, reset.result.stderr);
   assert.deepEqual(reset.calls.at(-1), ["rm", "--force", name]);
   assert.ok(!existsSync(recordPath));
+  assert.equal(readFileSync(join(project, "file"), "utf8"), "keep");
+  assert.deepEqual(JSON.parse(readFileSync(listPath, "utf8")), ["owner/repo"]);
 });
 
 test("登録情報のプロジェクトパスまたは識別子が一致しない場合は全ての管理操作を拒否する", (t) => {
@@ -169,8 +180,8 @@ test("登録情報のプロジェクトパスまたは識別子が一致しな�
   const cases = [
     { registered: { ...record, id: "different-sandbox-id" }, error: /Sandbox identity changed/ },
     {
-      registered: { ...record, project: "/different-project" },
-      error: /Registered project path differs/,
+      registered: { ...record, workspace: "/different-workspace" },
+      error: /Registered workspace path differs/,
     },
   ];
   const commands = [
@@ -241,7 +252,7 @@ test("新しい専用プロファイルは準備成功時に登録し、失敗�
   assert.equal(createArgs?.at(-1), project);
   assert.deepEqual(JSON.parse(readFileSync(recordPath, "utf8")), {
     id: "fixture-id",
-    project,
+    workspace: project,
     networks: localNetworks(),
     policy: { rules: [] },
   });
@@ -296,52 +307,67 @@ test("管理ロック保持中かつホスト設定に問題がある場合で�
   }
 });
 
-test("Git 代行役のリポジトリは origin から登録し、ゲストによる URL 変更で切り替わらない", (t) => {
-  const { cli, recordPath, project } = createCliFixture(t);
-  git(project, "init", "--template=");
-  git(project, "remote", "add", "origin", "ssh://other.example/repo");
-  const invalid = cli("oauth · openai", "prepare", ["--git"]);
-  assert.equal(invalid.result.status, 1);
-  assert.match(invalid.result.stderr, /GitHub push URL/);
-  git(project, "remote", "set-url", "origin", "https://github.com/other/fetch-only.git");
-  git(project, "remote", "set-url", "--push", "origin", "https://github.com/keke-koike/hello.git");
-  const registered = cli("oauth · openai", "prepare", ["--git"]);
-  assert.equal(registered.result.status, 0, registered.result.stderr);
-  assert.equal(JSON.parse(readFileSync(recordPath, "utf8")).gitRepository, "keke-koike/hello");
-  git(project, "remote", "set-url", "--push", "origin", "git@github.com:other/repo.git");
-  const changed = cli("oauth · openai", "prepare", ["--git"]);
-  assert.equal(changed.result.status, 1);
-  assert.match(changed.result.stderr, /Origin differs/);
-  const enabledRun = cli("oauth · openai", "run");
-  assert.equal(enabledRun.result.status, 0, enabledRun.result.stderr);
-  assert.ok(enabledRun.calls.some((call) => call[0] === "exec" && call.includes("bridge")));
-  assert.ok(
-    enabledRun.calls.some(
-      (call) => call[0] === "run" && call.some((arg) => arg.startsWith("SANDBOX_GIT_SOCKET=")),
-    ),
+test("Git 許可先は独立して登録・表示・解除され、旧許可先は自動登録しない", (t) => {
+  const { cli, recordPath } = createCliFixture(t);
+  const listPath = join(dirname(recordPath), "git-repositories.json");
+  writeFileSync(
+    join(dirname(recordPath), "agent-" + "a".repeat(32) + ".json"),
+    JSON.stringify({ id: "old-id", project: "/old", gitRepository: "old/repo" }),
   );
-  assert.equal(JSON.parse(readFileSync(recordPath, "utf8")).gitRepository, "keke-koike/hello");
-  const resumed = cli("oauth · openai", "resume");
-  assert.equal(resumed.result.status, 0, resumed.result.stderr);
-  function socketEnvironment(calls: string[][]) {
-    return calls
-      .find((call) => call[0] === "run")
-      ?.find((arg) => arg.startsWith("SANDBOX_GIT_SOCKET="));
+  const empty = cli("oauth · openai", "git-list");
+  assert.equal(empty.result.status, 0, empty.result.stderr);
+  assert.match(empty.result.stdout, /Legacy.*old\/repo/i);
+  assert.ok(!cli("oauth · openai", "run").calls.some((call) => call.includes("bridge")));
+  assert.equal(
+    cli("oauth · openai", "git-allow", ["https://github.com/owner/repo"]).result.status,
+    1,
+  );
+  for (const repo of ["Owner/One", "owner/one", "owner/two"]) {
+    const added = cli("oauth · openai", "git-allow", [repo]);
+    assert.equal(added.result.status, 0, added.result.stderr);
+    assert.deepEqual(added.calls, []);
   }
-  assert.ok(socketEnvironment(resumed.calls));
-  assert.notEqual(socketEnvironment(resumed.calls), socketEnvironment(enabledRun.calls));
-  const disabled = cli("oauth · openai", "prepare", ["--no-git"]);
-  assert.equal(disabled.result.status, 0, disabled.result.stderr);
-  assert.equal(JSON.parse(readFileSync(recordPath, "utf8")).gitRepository, undefined);
-  const disabledRun = cli("oauth · openai", "run");
-  assert.equal(disabledRun.result.status, 0, disabledRun.result.stderr);
-  assert.ok(!disabledRun.calls.some((call) => call[0] === "exec" && call.includes("bridge")));
+  assert.deepEqual(JSON.parse(readFileSync(listPath, "utf8")), ["owner/one", "owner/two"]);
+  assert.match(cli("oauth · openai", "git-list").result.stdout, /owner\/one/);
+  for (const command of ["run", "resume"]) {
+    const enabled = cli("oauth · openai", command);
+    assert.equal(enabled.result.status, 0, enabled.result.stderr);
+    assert.ok(enabled.calls.some((call) => call.includes("bridge")));
+  }
+  for (const repo of ["owner/one", "owner/two"]) {
+    assert.equal(cli("oauth · openai", "git-revoke", [repo]).result.status, 0);
+  }
+  assert.deepEqual(JSON.parse(readFileSync(listPath, "utf8")), []);
+  assert.ok(!cli("oauth · openai", "run").calls.some((call) => call.includes("bridge")));
+});
+
+test("管理操作では任意のプロジェクトパスを受け付けない", (t) => {
+  const { cli } = createCliFixture(t);
+  for (const command of [
+    "prepare",
+    "run",
+    "resume",
+    "status",
+    "stop",
+    "reset",
+    "refresh-network",
+    "cache-clear",
+  ]) {
+    const { result, calls } = cli("oauth · openai", command, [
+      "/other",
+      ...(command === "reset" ? ["--yes"] : []),
+    ]);
+    assert.equal(result.status, 1);
+    assert.deepEqual(calls, []);
+  }
 });
 
 test("Git 代行役の起動失敗・切断・起動中のネットワーク変更でも VM を停止する", (t) => {
   const { cli, name, recordPath } = createCliFixture(t);
-  const record = JSON.parse(readFileSync(recordPath, "utf8"));
-  writeFileSync(recordPath, JSON.stringify({ ...record, gitRepository: "keke-koike/hello" }));
+  writeFileSync(
+    join(dirname(recordPath), "git-repositories.json"),
+    JSON.stringify(["keke-koike/hello"]),
+  );
   for (const { options, error, launchesCodex } of [
     {
       options: { failBridge: true },

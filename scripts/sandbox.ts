@@ -4,14 +4,17 @@ import type { ProfileOperation } from "./profile.ts";
 
 type Command = ProfileOperation["command"];
 const COMMAND_OPTIONS = {
-  prepare: " [--git|--no-git]",
-  run: " [--port PORT]... [--git|--no-git]",
-  resume: " [--port PORT]... [--git|--no-git]",
+  prepare: "",
+  run: " [--port PORT]...",
+  resume: " [--port PORT]...",
   status: "",
   stop: "",
   reset: " --yes",
   "refresh-network": "",
   "cache-clear": "",
+  "git-allow": " OWNER/REPO",
+  "git-revoke": " OWNER/REPO",
+  "git-list": "",
 } satisfies Record<Command, string>;
 const COMMANDS = Object.keys(COMMAND_OPTIONS);
 
@@ -24,10 +27,10 @@ function isCommand(value: string | undefined): value is Command {
  */
 function usage(command?: Command): void {
   if (!command) {
-    console.log(`Usage: sandbox.sh <command> PATH [options]\nCommands: ${COMMANDS.join(", ")}`);
+    console.log(`Usage: sandbox.sh <command> [options]\nCommands: ${COMMANDS.join(", ")}`);
     return;
   }
-  console.log(`Usage: sandbox.sh ${command} PATH${COMMAND_OPTIONS[command]}`);
+  console.log(`Usage: sandbox.sh ${command}${COMMAND_OPTIONS[command]}`);
 }
 
 /**
@@ -50,9 +53,6 @@ function parseCommand(args: string[]): ProfileOperation | undefined {
     options: {
       help: { type: "boolean", short: "h" },
       ...(isSessionCommand ? { port: { type: "string", multiple: true } as const } : {}),
-      ...(isSessionCommand || command === "prepare"
-        ? { git: { type: "boolean" } as const, "no-git": { type: "boolean" } as const }
-        : {}),
       ...(command === "reset" ? { yes: { type: "boolean" } as const } : {}),
     },
   });
@@ -60,23 +60,20 @@ function parseCommand(args: string[]): ProfileOperation | undefined {
     usage(command);
     return;
   }
-  if (positionals.length !== 1) {
-    throw new Error("Specify exactly one project path");
+  if (command === "git-allow" || command === "git-revoke") {
+    if (positionals.length !== 1) {
+      throw new Error("Specify exactly one GitHub repository as OWNER/REPO");
+    }
+    return { command, repository: positionals[0] };
   }
-  const path = positionals[0];
-  if (values.git && values["no-git"]) {
-    throw new Error("Specify only one of --git or --no-git");
+  if (positionals.length) {
+    throw new Error("Unexpected positional arguments");
   }
-  const gitOption = values.git
-    ? { gitEnabled: true }
-    : values["no-git"]
-      ? { gitEnabled: false }
-      : {};
   if (command === "reset") {
-    return { command, path, confirmed: values.yes === true };
+    return { command, confirmed: values.yes === true };
   }
   if (!isSessionCommand) {
-    return { command, path, ...gitOption };
+    return { command };
   }
   const ports = ((values.port ?? []) as string[]).map((value) => {
     const port = Number(value);
@@ -85,7 +82,7 @@ function parseCommand(args: string[]): ProfileOperation | undefined {
     }
     return port;
   });
-  return { command, path, ports: [...new Set(ports)], ...gitOption };
+  return { command, ports: [...new Set(ports)] };
 }
 
 /**
