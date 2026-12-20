@@ -9,6 +9,7 @@ function fixture() {
   const options = {
     id: "expected",
     state: "running",
+    replaceOnList: false,
     publishError: false,
     output: undefined as string | undefined,
     unpublishFailure: 0,
@@ -20,6 +21,9 @@ function fixture() {
       return JSON.stringify({ id: options.id, state: options.state });
     }
     if (args[1] === "ls") {
+      if (options.replaceOnList) {
+        options.id = "other";
+      }
       return JSON.stringify(mappings);
     }
     const parts = args[3].split("/")[0].split(":");
@@ -114,6 +118,10 @@ test("別VMや停止VMへの動的操作、管理外の公開を拒否する", a
   await assert.rejects(publisher.publishDynamic(5173), /managed/);
   await publisher.releaseAll();
   assert.ok(!calls.some((call) => call[1] === "publish" || call[1] === "unpublish"));
+  mappings.length = 0;
+  options.replaceOnList = true;
+  await assert.rejects(publisher.publishDynamic(5173), /identity changed/);
+  assert.ok(!calls.some((call) => call[1] === "publish"));
 });
 
 test("公開出力が不正または公開後のコマンドが失敗しても後始末する", async () => {

@@ -453,7 +453,7 @@ test("workspace 内の Git 設定が共有範囲外の作業ツリーを指す�
 });
 
 test("runとresumeで専用MCP Toolを公開し固定・動的ポートを終了時に解除する", (t) => {
-  const { cli, name, project } = createCliFixture(t);
+  const { cli, name } = createCliFixture(t);
   for (const command of ["run", "resume"]) {
     const { result, calls, state } = cli("oauth · openai", command, ["--port", "3000"], {
       previewPorts: [3000, 5173, 5173, 8080],
@@ -467,9 +467,11 @@ test("runとresumeで専用MCP Toolを公開し固定・動的ポートを終了
     assert.ok(add);
     const mcpName = add[2];
     assert.match(mcpName, /^agent-preview-/);
-    assert.deepEqual(add.slice(3, 7), ["--command", process.execPath, "--dir", dirname(project)]);
-    assert.equal(add[7], "--args");
-    assert.match(add[8], /^scripts\/mcp-tools\/preview-mcp\.ts,\/private\/tmp\/agent-preview-/);
+    assert.equal(add[3], "--url");
+    assert.match(add[4], /^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+    assert.equal(add[5], "--header");
+    assert.match(add[6], /^x-agent-preview-token: [a-f0-9]{64}$/);
+    assert.deepEqual(add.slice(7), ["--sandbox-identity-headers", "--skip-auth"]);
     const load = calls.findIndex((call) => call[0] === "mcp" && call[1] === "load");
     const run = calls.findIndex((call) => call[0] === "run");
     const unload = calls.findIndex((call) => call[0] === "mcp" && call[1] === "unload");
@@ -499,6 +501,11 @@ test("MCPやセッションの失敗時にも登録・ポート・VMの後始末
   ]) {
     const { result, calls, state } = cli("oauth · openai", "run", ["--port", "3000"], options);
     assert.equal(result.status, 1, result.stdout);
+    if ("failMcp" in options && options.failMcp === "add") {
+      const add = calls.find((call) => call[0] === "mcp" && call[1] === "add")!;
+      const token = add[6].split(": ")[1];
+      assert.ok(!result.stderr.includes(token), "MCP registration error must not reveal its token");
+    }
     assert.ok(calls.some((call) => call[0] === "mcp" && call[1] === "rm"));
     assert.deepEqual(calls.at(-1), ["stop", name]);
     assert.equal(state.status, "stopped");

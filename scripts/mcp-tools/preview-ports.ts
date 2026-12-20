@@ -79,16 +79,8 @@ export class PreviewPorts {
     fixedHostPort: number | undefined,
     signal?: AbortSignal,
   ): Promise<string> {
+    parsePreviewPort({ port });
     const existing = (await this.list(signal)).filter((mapping) => mapping.sandbox_port === port);
-    if (existing.length) {
-      if (existing.length !== 1 || !this.owned.has(port)) {
-        throw new Error("Preview port is not uniquely managed by this session");
-      }
-      return previewUrl(existing[0], port, fixedHostPort);
-    }
-    const spec =
-      fixedHostPort === undefined ? `${port}/tcp4` : `127.0.0.1:${fixedHostPort}:${port}/tcp4`;
-    // コマンド成功後の出力解析失敗でも解除できるように、先に要求した公開を記録する。
     const details = await inspectSandboxWithIdentityAsync(
       SANDBOX_NAME,
       this.expectedId,
@@ -98,6 +90,15 @@ export class PreviewPorts {
     if (fixedHostPort === undefined && details.state !== "running") {
       throw new Error("Sandbox must be running to publish a preview");
     }
+    if (existing.length) {
+      if (existing.length !== 1 || !this.owned.has(port)) {
+        throw new Error("Preview port is not uniquely managed by this session");
+      }
+      return previewUrl(existing[0], port, fixedHostPort);
+    }
+    const spec =
+      fixedHostPort === undefined ? `${port}/tcp4` : `127.0.0.1:${fixedHostPort}:${port}/tcp4`;
+    // コマンド成功後の出力解析失敗でも解除できるように先に記録する。
     this.owned.set(port, spec);
     const result = readMappings(
       await this.read(["port", "publish", SANDBOX_NAME, spec, "--json"], signal),
@@ -108,23 +109,11 @@ export class PreviewPorts {
     return previewUrl(result[0], port, fixedHostPort);
   }
 
-  async publishFixed(port: number, signal?: AbortSignal): Promise<string> {
-    parsePreviewPort({ port });
-    await inspectSandboxWithIdentityAsync(SANDBOX_NAME, this.expectedId, this.read, signal);
+  publishFixed(port: number, signal?: AbortSignal): Promise<string> {
     return this.publish(port, port, signal);
   }
 
-  async publishDynamic(port: number, signal?: AbortSignal): Promise<string> {
-    parsePreviewPort({ port });
-    const details = await inspectSandboxWithIdentityAsync(
-      SANDBOX_NAME,
-      this.expectedId,
-      this.read,
-      signal,
-    );
-    if (details.state !== "running") {
-      throw new Error("Sandbox must be running to publish a preview");
-    }
+  publishDynamic(port: number, signal?: AbortSignal): Promise<string> {
     return this.publish(port, undefined, signal);
   }
 

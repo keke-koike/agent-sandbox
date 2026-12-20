@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 const fs = require("node:fs");
-const net = require("node:net");
 const { spawn } = require("node:child_process");
 const { dirname, join } = require("node:path");
 const state = JSON.parse(fs.readFileSync(process.env.TEST_STATE, "utf8"));
@@ -8,6 +7,30 @@ const save = () => fs.writeFileSync(process.env.TEST_STATE, JSON.stringify(state
 const args = process.argv.slice(3);
 const [command, action, key] = args;
 fs.appendFileSync(process.env.TEST_LOG, JSON.stringify(args) + "\n");
+
+async function withMcpClient(registration, identity, callback) {
+  const sdk = join(
+    dirname(process.env.TEST_PROJECT),
+    "node_modules/@modelcontextprotocol/sdk/dist/esm/client",
+  );
+  const { Client } = await import(join(sdk, "index.js"));
+  const { StreamableHTTPClientTransport } = await import(join(sdk, "streamableHttp.js"));
+  const headers = { ...registration.headers };
+  if (identity) {
+    headers["x-sbx-sandbox-id"] = state.id;
+    headers["x-sbx-sandbox-name"] = process.env.TEST_NAME;
+  }
+  const client = new Client({ name: "fixture-gateway", version: "1.0.0" });
+  try {
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(registration.url), { requestInit: { headers } }),
+    );
+    return await callback(client);
+  } finally {
+    await client.close();
+  }
+}
+
 if (command === "ls") {
   if (process.env.TEST_LEGACY) {
     console.log("agent-" + "a".repeat(32));
@@ -53,10 +76,26 @@ if (command === "ls") {
   );
 } else if (command === "mcp") {
   if (action === "add") {
-    state.registry[key] = args[args.indexOf("--args") + 1];
+    const [header, value] = args[args.indexOf("--header") + 1].split(": ");
+    const registration = {
+      url: args[args.indexOf("--url") + 1],
+      headers: { [header]: value },
+    };
+    state.registry[key] = registration;
     save();
     if (process.env.TEST_FAIL_MCP === "add") {
       process.exitCode = 1;
+    } else {
+      // 実際の sbx と同様、登録時点で MCP サーバーに接続してツールを発見する。
+      withMcpClient(registration, false, async (client) => {
+        const { tools } = await client.listTools();
+        if (!tools.some((tool) => tool.name === "publish_preview")) {
+          throw new Error("Preview tool was not discovered during registration");
+        }
+      }).catch((error) => {
+        console.error(error);
+        process.exitCode = 1;
+      });
     }
   } else if (action === "ls") {
     console.log(Object.keys(state.registry).join("\n"));
@@ -132,24 +171,15 @@ if (command === "ls") {
   async function run() {
     const ports = JSON.parse(process.env.TEST_PREVIEW_PORTS || "[]");
     if (ports.length) {
-      const socketPath = state.registry[state.loaded[0]].split(",").at(-1);
-      for (const port of ports) {
-        const result = await new Promise((resolve, reject) => {
-          const socket = net.createConnection(socketPath);
-          let buffer = "";
-          socket.setEncoding("utf8");
-          socket.on("error", reject);
-          socket.on("connect", () => socket.write(JSON.stringify({ port }) + "\n"));
-          socket.on("data", (chunk) => {
-            buffer += chunk;
-          });
-          socket.on("end", () => resolve(JSON.parse(buffer)));
-        });
-        if (!result.url) {
-          throw new Error(String(result.error));
+      await withMcpClient(state.registry[state.loaded[0]], true, async (client) => {
+        for (const port of ports) {
+          const result = await client.callTool({ name: "publish_preview", arguments: { port } });
+          if (result.isError) {
+            throw new Error("Preview publication failed");
+          }
+          console.log(result.content[0].text);
         }
-        console.log(result.url);
-      }
+      });
     }
     if (process.env.TEST_STOP_DURING_PUBLISH) {
       const deadline = Date.now() + 3000;

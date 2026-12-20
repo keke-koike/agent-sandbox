@@ -47,7 +47,7 @@ export async function startSession(
   const interrupt = () => {
     interrupted = true;
     child?.kill();
-    sessionAbort.abort();
+    sessionAbort.abort(new Error("Codex session interrupted"));
   };
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", interrupt);
@@ -64,6 +64,7 @@ export async function startSession(
           checkNetwork();
         } catch (error) {
           reject(error);
+          sessionAbort.abort(error);
         }
       }, 1000);
     });
@@ -99,14 +100,17 @@ export async function startSession(
     }
     sessionAbort.signal.throwIfAborted();
     checkNetwork();
-    previewSession = await openPreviewSession(record.id, (port) =>
-      withPreviewLock(async () => {
-        sessionAbort.signal.throwIfAborted();
-        checkNetwork();
-        const url = await publisher.publishDynamic(port, sessionAbort.signal);
-        checkNetwork();
-        return url;
-      }, sessionAbort.signal),
+    previewSession = await openPreviewSession(
+      record.id,
+      (port) =>
+        withPreviewLock(async () => {
+          sessionAbort.signal.throwIfAborted();
+          checkNetwork();
+          const url = await publisher.publishDynamic(port, sessionAbort.signal);
+          checkNetwork();
+          return url;
+        }, sessionAbort.signal),
+      sessionAbort.signal,
     );
     sessionAbort.signal.throwIfAborted();
     checkNetwork();
@@ -125,7 +129,11 @@ export async function startSession(
       throw new Error(`Codex session exited with status ${signal ?? status}`);
     }
   } catch (error) {
-    failures.push(error);
+    failures.push(
+      sessionAbort.signal.aborted && error instanceof Error && error.name === "AbortError"
+        ? sessionAbort.signal.reason
+        : error,
+    );
   } finally {
     // 受付を終了してから公開を解除する。個別の失敗でも残りの後始末を試みる。
     clearInterval(monitor);
@@ -133,25 +141,23 @@ export async function startSession(
     if (child && child.exitCode === null && child.signalCode === null) {
       child.kill();
     }
-    try {
-      await previewSession?.close();
-    } catch (error) {
-      failures.push(error);
+    const actions = [
+      () => previewSession?.close(),
+      () => publisher.releaseAll(),
+      () => {
+        inspectSandboxWithIdentity(name, record.id);
+        sbx(["stop", name]);
+      },
+    ];
+    for (const action of actions) {
+      try {
+        await action();
+      } catch (error) {
+        failures.push(error);
+      }
     }
-    try {
-      await publisher.releaseAll();
-    } catch (error) {
-      failures.push(error);
-    }
-    try {
-      inspectSandboxWithIdentity(name, record.id);
-      sbx(["stop", name]);
-    } catch (error) {
-      failures.push(error);
-    } finally {
-      process.off("SIGINT", interrupt);
-      process.off("SIGTERM", interrupt);
-    }
+    process.off("SIGINT", interrupt);
+    process.off("SIGTERM", interrupt);
   }
   if (failures.length === 1) {
     throw failures[0];

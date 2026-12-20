@@ -1,80 +1,49 @@
 import assert from "node:assert/strict";
-import { existsSync, statSync } from "node:fs";
-import { createConnection } from "node:net";
-import { dirname, join } from "node:path";
+import { request } from "node:http";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { openPreviewBridge, requestPreview } from "../scripts/mcp-tools/preview-bridge.ts";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { openPreviewMcp, PREVIEW_TOKEN_HEADER } from "../scripts/mcp-tools/preview-mcp.ts";
+import { SANDBOX_NAME } from "../scripts/sandbox/workspace.ts";
 
-function rawRequest(path: string, message: string): Promise<unknown> {
+const sandboxId = "fixture-id";
+const identityHeaders = {
+  "x-sbx-sandbox-id": sandboxId,
+  "x-sbx-sandbox-name": SANDBOX_NAME,
+};
+
+async function connect(url: URL, headers: Record<string, string>): Promise<Client> {
+  const client = new Client({ name: "preview-test", version: "1.0.0" });
+  await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers } }));
+  return client;
+}
+
+function rawRequest(url: URL, headers: Record<string, string>): Promise<number> {
   return new Promise((resolve, reject) => {
-    const socket = createConnection(path);
-    let response = "";
-    socket.setEncoding("utf8");
-    socket.on("error", reject);
-    socket.on("connect", () => socket.write(message));
-    socket.on("data", (chunk) => {
-      response += chunk;
+    const req = request(url, { method: "POST", headers, agent: false }, (response) => {
+      response.resume();
+      resolve(response.statusCode!);
     });
-    socket.on("end", () => {
-      try {
-        resolve(JSON.parse(response));
-      } catch (error) {
-        reject(error);
-      }
-    });
+    req.on("error", reject);
+    req.setTimeout(1000, () => req.destroy(new Error("Preview request timed out")));
+    req.end();
   });
 }
 
-test("ホスト専用ブリッジは複数のポートを扱い閉鎖後は要求を拒否する", async (t) => {
+test("HTTP MCP Clientからpublish_previewを呼び出せる", async (t) => {
   const called: number[] = [];
-  const bridge = await openPreviewBridge((port) => {
-    called.push(port);
-    return `http://127.0.0.1:${port}/`;
-  });
-  t.after(() => bridge.close());
-  assert.equal(statSync(dirname(bridge.socketPath)).mode & 0o777, 0o700);
-  assert.ok(!bridge.socketPath.includes("/workspace/"));
-  const results = await Promise.all([
-    requestPreview(bridge.socketPath, 5173),
-    requestPreview(bridge.socketPath, 8080),
-  ]);
-  assert.deepEqual(results, ["http://127.0.0.1:5173/", "http://127.0.0.1:8080/"]);
-  assert.deepEqual([...called].sort(), [5173, 8080]);
-  for (const message of [
-    "{invalid}\n",
-    '{"port":5173,"host":"0.0.0.0"}\n',
-    '{"port":0}\n',
-    "x".repeat(1025),
-  ]) {
-    assert.ok(((await rawRequest(bridge.socketPath, message)) as { error?: string }).error);
-  }
-  assert.equal(called.length, 2);
-  await bridge.close();
-  assert.ok(!existsSync(dirname(bridge.socketPath)));
-  await assert.rejects(requestPreview(bridge.socketPath, 5173));
-});
-
-test("実際のstdio MCP Clientからpublish_previewを呼び出せる", async (t) => {
-  const called: number[] = [];
-  const bridge = await openPreviewBridge((port) => {
+  const mcp = await openPreviewMcp(sandboxId, (port) => {
     called.push(port);
     if (port === 8080) {
       throw new Error("private host detail");
     }
     return "http://127.0.0.1:49153/";
   });
-  const client = new Client({ name: "preview-test", version: "1.0.0" });
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [join(import.meta.dirname, "../scripts/mcp-tools/preview-mcp.ts"), bridge.socketPath],
-  });
-  t.after(async () => {
-    await client.close();
-    await bridge.close();
-  });
-  await client.connect(transport);
+  t.after(() => mcp.close());
+  assert.equal(mcp.url.hostname, "127.0.0.1");
+  const client = await connect(mcp.url, { [PREVIEW_TOKEN_HEADER]: mcp.token, ...identityHeaders });
+  t.after(() => client.close());
   const { tools } = await client.listTools();
   assert.deepEqual(
     tools.map((tool) => tool.name),
@@ -96,13 +65,69 @@ test("実際のstdio MCP Clientからpublish_previewを呼び出せる", async (
   const failed = await client.callTool({ name: "publish_preview", arguments: { port: 8080 } });
   assert.equal(failed.isError, true);
   assert.ok(!JSON.stringify(failed).includes("private host detail"));
-  await bridge.close();
-  const closed = await client.callTool({ name: "publish_preview", arguments: { port: 5173 } });
-  assert.equal(closed.isError, true);
+  await mcp.close();
+  await assert.rejects(client.callTool({ name: "publish_preview", arguments: { port: 5173 } }));
   assert.deepEqual(called, [5173, 8080]);
 });
 
-test("ブリッジは終了中に処理中の要求を待ち、待機中の要求を公開しない", async () => {
+test("セッションの認証と対象VMを照合し、別の呼び出し元による公開を拒否する", async (t) => {
+  const called: number[] = [];
+  const mcp = await openPreviewMcp(sandboxId, (port) => {
+    called.push(port);
+    return "http://127.0.0.1:49153/";
+  });
+  t.after(() => mcp.close());
+  const authorized = { [PREVIEW_TOKEN_HEADER]: mcp.token, ...identityHeaders };
+  for (const headers of [
+    identityHeaders,
+    { ...authorized, [PREVIEW_TOKEN_HEADER]: "wrong" },
+    { ...authorized, host: "other.example" },
+    { ...authorized, origin: "https://other.example" },
+  ]) {
+    assert.equal(await rawRequest(mcp.url, headers), 403);
+  }
+  for (const headers of [
+    { [PREVIEW_TOKEN_HEADER]: mcp.token },
+    { ...authorized, "x-sbx-sandbox-id": "other" },
+    { ...authorized, "x-sbx-sandbox-name": "other" },
+  ]) {
+    const client = await connect(mcp.url, headers);
+    try {
+      // sbx mcp add のツール発見には VM の識別子が付与されない。
+      assert.equal((await client.listTools()).tools[0].name, "publish_preview");
+      const result = await client.callTool({ name: "publish_preview", arguments: { port: 5173 } });
+      assert.equal(result.isError, true);
+    } finally {
+      await client.close();
+    }
+  }
+  assert.deepEqual(called, []);
+});
+
+test("同時に要求された複数のポートを順番に公開する", async (t) => {
+  let active = 0;
+  const mcp = await openPreviewMcp(sandboxId, async (port) => {
+    assert.equal(active++, 0);
+    await delay(50);
+    active--;
+    return `http://127.0.0.1:${port}/`;
+  });
+  t.after(() => mcp.close());
+  const client = await connect(mcp.url, { [PREVIEW_TOKEN_HEADER]: mcp.token, ...identityHeaders });
+  t.after(() => client.close());
+  const results = await Promise.all(
+    [5173, 8080].map((port) => client.callTool({ name: "publish_preview", arguments: { port } })),
+  );
+  assert.deepEqual(
+    results.map((result) => result.content),
+    [
+      [{ type: "text", text: "http://127.0.0.1:5173/" }],
+      [{ type: "text", text: "http://127.0.0.1:8080/" }],
+    ],
+  );
+});
+
+test("HTTP MCPの公開要求を直列化し、終了時は実行中の公開を待つ", async (t) => {
   let release!: () => void;
   let started!: () => void;
   const startedPromise = new Promise<void>((resolve) => {
@@ -112,16 +137,29 @@ test("ブリッジは終了中に処理中の要求を待ち、待機中の要�
     release = resolve;
   });
   const called: number[] = [];
-  const bridge = await openPreviewBridge(async (port) => {
+  const mcp = await openPreviewMcp(sandboxId, async (port) => {
     called.push(port);
-    started();
-    await pending;
-    return "http://127.0.0.1:49153/";
+    if (port === 5173) {
+      started();
+      await pending;
+    }
+    return `http://127.0.0.1:${port}/`;
   });
-  const first = requestPreview(bridge.socketPath, 5173).catch(() => undefined);
+  const client = await connect(mcp.url, { [PREVIEW_TOKEN_HEADER]: mcp.token, ...identityHeaders });
+  t.after(async () => {
+    release();
+    await client.close();
+    await mcp.close();
+  });
+  const first = client
+    .callTool({ name: "publish_preview", arguments: { port: 5173 } })
+    .catch(() => undefined);
   await startedPromise;
-  const second = requestPreview(bridge.socketPath, 8080).catch(() => undefined);
-  const closing = bridge.close();
+  const second = client
+    .callTool({ name: "publish_preview", arguments: { port: 8080 } })
+    .catch(() => undefined);
+  await delay(20);
+  const closing = mcp.close();
   let closed = false;
   void closing.then(() => {
     closed = true;
