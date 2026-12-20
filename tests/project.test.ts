@@ -34,10 +34,10 @@ test("共通 workspace は複数プロジェクトと内部リンクを許可し
 test("共有範囲外へのシンボリックリンクとハードリンクを拒否する", (t) => {
   const { project, outside } = fixture(t);
   symlinkSync(outside, join(project, "external"));
-  assert.throws(() => validateWorkspaceDirectory(project), /outside the project/);
+  assert.throws(() => validateWorkspaceDirectory(project), /outside the workspace/);
   rmSync(join(project, "external"));
   symlinkSync(join(outside, "missing"), join(project, "dangling"));
-  assert.throws(() => validateWorkspaceDirectory(project), /outside the project/);
+  assert.throws(() => validateWorkspaceDirectory(project), /outside the workspace/);
   rmSync(join(project, "dangling"));
   writeFileSync(join(outside, "file"), "fixture");
   linkSync(join(outside, "file"), join(project, "hardlink"));
@@ -62,16 +62,16 @@ test("Git の管理データが許可プロジェクトの共有範囲外を参�
   const git = join(project, "git-data");
   mkdirSync(git);
   writeFileSync(entry, `gitdir: ${outside}\n`);
-  assert.throws(() => validateWorkspaceDirectory(project), /outside the project/);
+  assert.throws(() => validateWorkspaceDirectory(project), /outside the workspace/);
   writeFileSync(entry, "gitdir: git-data\n");
   assert.equal(validateWorkspaceDirectory(project), project);
   writeFileSync(join(git, "commondir"), outside);
-  assert.throws(() => validateWorkspaceDirectory(project), /outside the project/);
+  assert.throws(() => validateWorkspaceDirectory(project), /outside the workspace/);
   rmSync(join(git, "commondir"));
   const info = join(git, "objects", "info");
   mkdirSync(info, { recursive: true });
   writeFileSync(join(info, "alternates"), outside + "\n");
-  assert.throws(() => validateWorkspaceDirectory(project), /outside the project/);
+  assert.throws(() => validateWorkspaceDirectory(project), /outside the workspace/);
   rmSync(join(info, "alternates"));
   rmSync(entry);
   symlinkSync(git, entry);

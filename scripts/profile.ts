@@ -14,9 +14,11 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   PROFILE_DIRECTORY,
+  REPOSITORY,
   SANDBOX_NAME,
   WORKSPACE_DIRECTORY,
   validateWorkspace,
+  prepareWorkspace,
 } from "./project.ts";
 import {
   checkOpenAiCredentialsOnly,
@@ -56,8 +58,8 @@ type LockedOperation =
 export type ProfileOperation = LockedOperation | { command: "status" } | { command: "stop" };
 
 /**
- * 専用プロファイルの管理操作を実行する。
- * 操作に必要な確認とロックを内部で行い、準備に成功した場合は専用プロファイル名を返す。
+ * 共通 VMの管理操作を実行する。
+ * 操作に必要な確認とロックを内部で行い、準備に成功した場合は共通 VM名を返す。
  */
 export async function executeProfileOperation(
   operation: ProfileOperation,
@@ -67,12 +69,12 @@ export async function executeProfileOperation(
   }
 
   mkdirSync(PROFILE_DIRECTORY, { recursive: true, mode: 0o700 });
-  const project = WORKSPACE_DIRECTORY;
+  const workspace = WORKSPACE_DIRECTORY;
   const name = SANDBOX_NAME;
 
   if (operation.command === "status" || operation.command === "stop") {
     // 起動中のセッションを外部から確認・停止できるよう、この2操作はロックを取得しない。
-    inspectRegisteredProfile(name, project);
+    inspectRegisteredProfile(name, workspace);
     sbx([operation.command === "status" ? "inspect" : "stop", name]);
     return;
   }
@@ -82,18 +84,18 @@ export async function executeProfileOperation(
   const lock = openSync(join(PROFILE_DIRECTORY, "lock"), "a", 0o600);
   try {
     execFileSync("/usr/bin/lockf", ["3"], { stdio: ["inherit", "inherit", "inherit", lock] });
-    return await executeLockedOperation(operation, project, name);
+    return await executeLockedOperation(operation, workspace, name);
   } finally {
     closeSync(lock);
   }
 }
 
 /**
- * 管理ロックの下で、各操作の保護条件を検査してから専用プロファイルを操作する。
+ * 管理ロックの下で、各操作の保護条件を検査してから共通 VMを操作する。
  */
 async function executeLockedOperation(
   operation: LockedOperation,
-  project: string,
+  workspace: string,
   name: string,
 ): Promise<string | undefined> {
   if (operation.command === "git-list") {
@@ -105,11 +107,11 @@ async function executeLockedOperation(
     return;
   }
   if (operation.command === "reset") {
-    resetProfile(name, project);
+    resetProfile(name, workspace);
     return;
   }
   if (operation.command === "refresh-network") {
-    await refreshNetwork(name, project);
+    await refreshNetwork(name, workspace);
     return;
   }
 
@@ -134,10 +136,10 @@ async function executeLockedOperation(
 }
 
 /**
- * sandbox の共有範囲、エージェント、kit、MCP が専用プロファイルの想定する構成と一致するか検査する。
+ * sandbox の共有範囲、エージェント、kit、MCP が共通 VMの想定する構成と一致するか検査する。
  */
-function checkSandboxConfiguration(details: SandboxDetails, project: string): void {
-  const expectedMounts = [{ host_path: project, container_target: project, read_only: false }];
+function checkSandboxConfiguration(details: SandboxDetails, workspace: string): void {
+  const expectedMounts = [{ host_path: workspace, container_target: workspace, read_only: false }];
   // 共有先、追加マウント、実行エージェントと MCP の構成を登録時の条件に限定する。
   if (
     details.agent !== "codex" ||
@@ -179,14 +181,14 @@ function loadProfile(name: string): Profile {
 }
 
 /**
- * 保存された許可プロジェクトのパスと sandbox の識別子を照合し、登録情報と現在の構成を返す。
+ * 保存された共有範囲のパスと sandbox の識別子を照合し、登録情報と現在の構成を返す。
  */
 function inspectRegisteredProfile(
   name: string,
-  project: string,
+  workspace: string,
 ): { record: Profile; details: SandboxDetails } {
   const record = loadProfile(name);
-  if (record.workspace !== project) {
+  if (record.workspace !== workspace) {
     throw new Error("Registered workspace path differs");
   }
   return { record, details: inspectSandboxWithIdentity(name, record.id) };
@@ -195,8 +197,8 @@ function inspectRegisteredProfile(
 /**
  * 登録済みの識別子を照合し、削除の承認が済んだ sandbox と登録ファイルを削除する。
  */
-function resetProfile(name: string, project: string): void {
-  inspectRegisteredProfile(name, project);
+function resetProfile(name: string, workspace: string): void {
+  inspectRegisteredProfile(name, workspace);
   sbx(["rm", "--force", name]);
   unlinkSync(recordPath(name));
 }
@@ -254,6 +256,25 @@ function printGitRepositories(): void {
   }
 }
 
+/** 旧プロファイルは保存し、登録済み VM の同時稼働を防ぐ。 */
+function stopLegacyProfiles(): void {
+  const existing = listSandboxNames();
+  for (const file of readdirSync(PROFILE_DIRECTORY)) {
+    if (!/^agent-[a-f0-9]{32}\.json$/.test(file)) {
+      continue;
+    }
+    const name = file.slice(0, -".json".length);
+    if (!existing.has(name)) {
+      continue;
+    }
+    const { id } = JSON.parse(readFileSync(join(PROFILE_DIRECTORY, file), "utf8"));
+    const details = inspectSandboxWithIdentity(name, id);
+    if (details.state !== "stopped") {
+      sbx(["stop", name]);
+    }
+  }
+}
+
 function currentPolicy(name: string): unknown {
   return JSON.parse(readSbx(["policy", "ls", name, "--json"]));
 }
@@ -268,16 +289,24 @@ function verifyCurrentPolicy(name: string, record: Profile): void {
 }
 
 /**
- * 許可プロジェクトの専用プロファイルを準備する。登録済みなら再検査し、未登録なら新規作成する。
+ * 共通 VMを準備する。登録済みなら再検査し、未登録なら新規作成する。
  */
 function prepareProfile(): { name: string; record: Profile } {
   checkHostSettings();
-  mkdirSync(WORKSPACE_DIRECTORY, { recursive: true, mode: 0o700 });
-  const project = validateWorkspace();
   const name = SANDBOX_NAME;
-  const record = existsSync(recordPath(name))
-    ? prepareExistingProfile(name, project)
-    : createProfile(name, project);
+  if (!existsSync(recordPath(name)) || existsSync(join(REPOSITORY, "projects"))) {
+    stopLegacyProfiles();
+  }
+  let record: Profile;
+  if (existsSync(recordPath(name))) {
+    record = prepareExistingProfile(name, WORKSPACE_DIRECTORY);
+    prepareWorkspace();
+  } else {
+    if (listSandboxNames().has(name)) {
+      throw new Error(`Unregistered sandbox already exists: ${name}`);
+    }
+    record = createProfile(name, prepareWorkspace());
+  }
   verifyCurrentPolicy(name, record);
   return { name, record };
 }
@@ -285,9 +314,9 @@ function prepareProfile(): { name: string; record: Profile } {
 /**
  * 既存の sandbox の識別子、共有範囲、通信ポリシー、接続ネットワークを照合し、停止状態にする。
  */
-function prepareExistingProfile(name: string, project: string): Profile {
-  const { record, details } = inspectRegisteredProfile(name, project);
-  checkSandboxConfiguration(details, project);
+function prepareExistingProfile(name: string, workspace: string): Profile {
+  const { record, details } = inspectRegisteredProfile(name, workspace);
+  checkSandboxConfiguration(details, workspace);
   sbx(["stop", name]);
   verifyCurrentPolicy(name, record);
   if (!isDeepStrictEqual(localNetworks(), record.networks)) {
@@ -299,26 +328,23 @@ function prepareExistingProfile(name: string, project: string): Profile {
 }
 
 /**
- * 新しい sandbox を作成し、共有設定と開発環境を検査してから専用プロファイルを登録する。
+ * 新しい sandbox を作成し、共有設定と開発環境を検査してから共通 VMを登録する。
  */
-function createProfile(name: string, project: string): Profile {
-  if (listSandboxNames().has(name)) {
-    throw new Error(`Unregistered sandbox already exists: ${name}`);
-  }
+function createProfile(name: string, workspace: string): Profile {
   const networks = localNetworks();
   const deniedNetworks = [...new Set([...PRIVATE_NETWORKS, ...networks])].sort();
   // VM を作成する時点でホスト側のネットワークを拒否しておく。
-  createSandbox(name, CODEX_KIT, project, deniedNetworks);
+  createSandbox(name, CODEX_KIT, workspace, deniedNetworks);
   try {
     const details = inspectSandbox(name);
-    checkSandboxConfiguration(details, project);
+    checkSandboxConfiguration(details, workspace);
     if (!details.id) {
       throw new Error("Sandbox identity is missing");
     }
     sbx(["policy", "allow", "network", "--sandbox", name, "**"]);
     runGuest(name, readFileSync(join(import.meta.dirname, "install_dev_tools.sh"), "utf8"));
     runGuest(name, 'test -z "${SSH_AUTH_SOCK:-}"; codex --version');
-    const record = { id: details.id, workspace: project, networks, policy: currentPolicy(name) };
+    const record = { id: details.id, workspace: workspace, networks, policy: currentPolicy(name) };
     saveProfile(name, record);
     return record;
   } finally {
@@ -332,13 +358,13 @@ function createProfile(name: string, project: string): Profile {
 }
 
 /**
- * ホストの接続ネットワークを再検証し、必要な拒否ルールと専用プロファイルの記録を更新する。
+ * ホストの接続ネットワークを再検証し、必要な拒否ルールと共通 VMの記録を更新する。
  */
-async function refreshNetwork(name: string, project: string): Promise<void> {
-  const { record, details } = inspectRegisteredProfile(name, project);
+async function refreshNetwork(name: string, workspace: string): Promise<void> {
+  const { record, details } = inspectRegisteredProfile(name, workspace);
   checkHostSettings();
   validateWorkspace();
-  checkSandboxConfiguration(details, project);
+  checkSandboxConfiguration(details, workspace);
   sbx(["stop", name]);
   verifyCurrentPolicy(name, record);
   const networks = localNetworks();
@@ -359,7 +385,7 @@ async function refreshNetwork(name: string, project: string): Promise<void> {
 }
 
 /**
- * 専用プロファイルのパッケージキャッシュを削除し、処理結果にかかわらず VM を停止する。
+ * 共通 VMのパッケージキャッシュを削除し、処理結果にかかわらず VM を停止する。
  */
 function clearCache(name: string): void {
   try {

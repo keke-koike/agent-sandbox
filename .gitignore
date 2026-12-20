@@ -1,4 +1,5 @@
 /projects/
+/workspace/
 /.profiles/
 node_modules/
 .env

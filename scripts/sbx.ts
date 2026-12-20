@@ -147,7 +147,7 @@ export function createSandbox(
   deniedNetworks: string[] = [],
 ): void {
   const denyNetworkArgs = deniedNetworks.flatMap((network) => ["--deny-network", network]);
-  // 通常の専用プロファイルと検証用 VM には同じリソース・MCP・skills の制限を適用する。
+  // 通常の共通 VMと検証用 VM には同じリソース・MCP・skills の制限を適用する。
   sbx([
     "create",
     "--name",

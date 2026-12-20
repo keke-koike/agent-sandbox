@@ -34,7 +34,7 @@ function usage(command?: Command): void {
 }
 
 /**
- * CLI 引数を解釈し、各操作に固有のオプション、プロジェクトパス、公開ポートを検証する。
+ * CLI 引数を解釈し、各操作に固有のオプション、許可リポジトリ、公開ポートを検証する。
  * ヘルプ表示時は管理操作を実行しないよう undefined を返す。
  */
 function parseCommand(args: string[]): ProfileOperation | undefined {
@@ -86,7 +86,7 @@ function parseCommand(args: string[]): ProfileOperation | undefined {
 }
 
 /**
- * CLI の入口。引数を解析して専用プロファイルの管理操作に渡し、必要な結果を表示する。
+ * CLI の入口。引数を解析して共通 VMの管理操作に渡し、必要な結果を表示する。
  */
 async function main(): Promise<void> {
   const operation = parseCommand(process.argv.slice(2));

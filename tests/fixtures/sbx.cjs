@@ -4,6 +4,9 @@ const args = process.argv.slice(3);
 const [command, action, key] = args;
 fs.appendFileSync(process.env.TEST_LOG, JSON.stringify(args) + "\n");
 if (command === "ls") {
+  if (process.env.TEST_LEGACY) {
+    console.log("agent-" + "a".repeat(32));
+  }
   if (!process.env.TEST_UNREGISTERED) {
     console.log(process.env.TEST_NAME);
   }
@@ -18,7 +21,12 @@ if (command === "ls") {
 } else if (command === "inspect") {
   console.log(
     JSON.stringify({
-      id: "fixture-id",
+      id:
+        action === "agent-" + "a".repeat(32)
+          ? process.env.TEST_LEGACY === "mismatch"
+            ? "wrong-id"
+            : "legacy-id"
+          : "fixture-id",
       agent: "codex",
       host_mounts: [
         {
@@ -34,9 +42,15 @@ if (command === "ls") {
         "docker.io/sbx/codex@sha256:b9de8fb8388d7d8bbf13b46274d3e1df3819fe0d1037d9b53a4d7a2f5cf83cab",
       ],
       auth_mode: process.env.TEST_AUTH,
-      state: "stopped",
+      state: action === "agent-" + "a".repeat(32) ? "running" : "stopped",
     }),
   );
+} else if (
+  command === "stop" &&
+  action === "agent-" + "a".repeat(32) &&
+  process.env.TEST_LEGACY === "stop-failure"
+) {
+  process.exitCode = 1;
 } else if (command === "policy") {
   console.log(process.env.TEST_CHANGED_POLICY ? '{"rules":["changed"]}' : '{"rules":[]}');
 } else if (command === "port" && action === "ls") {

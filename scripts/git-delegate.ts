@@ -75,7 +75,7 @@ export async function serveGitRequests(
   return { done };
 }
 
-/** 専用プロファイルのセッションに紐づく Git 代行役を開始する。 */
+/** 共通 VMのセッションに紐づく Git 代行役を開始する。 */
 export async function startGitDelegate(
   name: string,
   repositories: readonly string[],

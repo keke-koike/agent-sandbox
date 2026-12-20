@@ -1,6 +1,6 @@
 # エージェント隔離環境
 
-Apple Silicon Mac 上で Docker Sandboxes (`sbx`) を使い、許可プロジェクトごとの専用プロファイルで Codex CLI を動かす。
+Apple Silicon Mac 上で Docker Sandboxes (`sbx`) を使い、単一の共通 VM で Codex CLI を動かす。リポジトリ直下の `workspace/` を Mac と VM で共有する。
 
 ## 準備
 
@@ -40,26 +40,43 @@ sbx settings set proxy.sandbox direct
 
 OAuth の値は sbx のホスト側ストアで管理する。
 
-## プロジェクトを準備する
+## 作業環境を準備する
 
 ```sh
-./sandbox.sh prepare /path/to/project
+./sandbox.sh prepare
 ```
 
-既存のプロジェクトの場所を指定できる。例示パスを実際のパスに置き換える。リポジトリ内に独立した作業用プロジェクトを置く場合は `projects/` の直下に置く。専用プロファイルの登録は `.profiles/` に保存する。
+固定名 `agent-workspace` の VM を準備する。初回は `workspace/` を作成し、開発ツールを VM 内に配置する。既存 VM の場合は識別子、共有範囲、通信設定を照合する。VM の登録情報は `.profiles/` に保存し、準備完了時は VM を停止する。
 
-準備では共有範囲を検査し、許可プロジェクトの実パスから専用プロファイルを特定する。新規作成時は開発ツールを VM 内に配置し、既存の場合は登録情報と現在の構成を照合する。準備が完了すると VM は停止状態になる。
+扱うプロジェクトは `workspace/` の下に置く。Mac と VM の両方から同じファイルを参照・編集できる。例えば Mac 側で `cd workspace/my-project && lazygit` を実行して差分を確認できる。
+
+```text
+agent-sandbox/
+├── scripts/
+├── tests/
+├── workspace/
+│   ├── project-a/
+│   └── project-b/
+├── .profiles/
+└── sandbox.sh
+```
+
+エージェントは workspace 内の全プロジェクトにアクセスできる。プロジェクト間の分離は行わない。共有範囲外のホストファイル、ホスト・LAN への通信、認証情報を保護するための検査は引き継いでいる。Mac 側で共有領域のコードや Git hooks などを実行する場合はホストの権限で実行される。
+
+### 以前の構成からの移行
+
+`projects/` がある場合、初回の準備で登録済みの旧 VM を停止してから `workspace/` に移動する。新旧の共有ディレクトリにデータがある場合や、移動によってパス参照が壊れる場合は準備を中止する。旧 VM と管理情報、そこに保存された会話やキャッシュは保持する。旧 `projects/` 外のプロジェクトは必要に応じて自分で `workspace/` に移動する。
 
 ## 起動・再開と管理
 
 ```sh
-./sandbox.sh run /path/to/project --port 3000
-./sandbox.sh resume /path/to/project --port 3000
-./sandbox.sh status /path/to/project
-./sandbox.sh stop /path/to/project
+./sandbox.sh run --port 3000
+./sandbox.sh resume --port 3000
+./sandbox.sh status
+./sandbox.sh stop
 ```
 
-`run` と `resume` は専用プロファイルの準備も行い、起動前に OAuth、追加認証情報、既存のポート公開設定を確認する。`run` は新しい Codex 会話を開始し、`resume` は保存済みの会話を選ぶ。
+`run` と `resume` は VM の準備も行い、起動前に OAuth、追加認証情報、既存のポート公開設定を確認する。`run` は workspace ルートから新しい Codex 会話を開始し、`resume` は共通 VM に保存された会話を選ぶ。対象のプロジェクトは VM 内で選択する。
 
 `--port` はプレビューが必要な場合に指定する。複数ポートは繰り返し指定できる。公開先は Mac の `127.0.0.1` に限定される。セッション終了や中断時には作成したポート公開を解除し、VM を停止する。
 
@@ -68,14 +85,14 @@ OAuth の値は sbx のホスト側ストアで管理する。
 起動中にホストの接続ネットワークが変わるとセッションを停止する。再開前に以下のコマンドで使い捨て VM による通信検証を実施し、拒否ルールを追加する。以前の拒否ルールは保持する。
 
 ```sh
-./sandbox.sh refresh-network /path/to/project
+./sandbox.sh refresh-network
 ```
 
-キャッシュの削除は npm と pip を対象とする。専用プロファイルのリセットでは sandbox と登録情報を削除し、許可プロジェクトのファイルを保持する。リセットには明示的な `--yes` が必要。
+キャッシュの削除は npm と pip を対象とする。リセットでは共通 VM と登録情報を削除し、workspace のファイルと Git の許可リポジトリを保持する。リセットには明示的な `--yes` が必要。
 
 ```sh
-./sandbox.sh cache-clear /path/to/project
-./sandbox.sh reset /path/to/project --yes
+./sandbox.sh cache-clear
+./sandbox.sh reset --yes
 ```
 
 ## 開発ツール
@@ -92,20 +109,21 @@ npm run lint
 
 コードの整形は `npm run format` で実行する。
 
-2026-12-19 に sbx v0.57.0 で全8管理操作、共有範囲・通信隔離、Codex の起動と会話再開、localhost プレビューを実機検証した。詳細な検証記録は Git 履歴の `54fc3d1:.scratch/sbx-agent-sandbox/verification.md` を参照できる。
+2026-12-19 に旧専用プロファイル構成を sbx v0.57.0 で実機検証した。詳細な検証記録は Git 履歴の `54fc3d1:.scratch/sbx-agent-sandbox/verification.md` を参照できる。
 
 ## 認証付き Git
 
-ホストで利用できる GitHub の SSH 認証を利用して、専用プロファイルに登録したリポジトリへ push できる。Mac 側で `--git` を指定すると、既存の `origin` の push URL（HTTPS または SSH）から接続先を登録する。以後の起動では保存済みの接続先を使用する。
+Mac で利用できる GitHub の SSH 認証を使い、明示的に許可したリポジトリへ push できる。許可先は VM から独立したホストのリストとして管理する。
 
 ```sh
-./sandbox.sh prepare /path/to/project --git
-./sandbox.sh run /path/to/project
+./sandbox.sh git-allow OWNER/REPO
+./sandbox.sh git-list
+./sandbox.sh run
 ```
 
-VM 内ではコミット後、現在のブランチを `sandbox-git push` で送信する。未作成のブランチの作成と fast-forward 更新に対応し、強制更新・削除・タグ操作は受け付けない。worktree 内でも同じコマンドを使える。GitHub 側で設定したブランチ保護が適用される。ホストの SSH 鍵や SSH agent ソケットは VM に共有しない。Git bundle の上限は 64 MiB。認証付き clone/fetch はこの代行役の対象外。
+VM 内の対象プロジェクトでコミット後、現在のブランチを `sandbox-git push` で送信する。現在のリポジトリの `origin` の push URL がホストの許可先と一致する必要がある。複数リポジトリを登録できる。既存の worktree 内でも同じコマンドを使える。未作成ブランチの作成と fast-forward 更新を許可し、強制更新・削除・タグ操作は拒否する。GitHub 側のブランチ保護が適用される。ホストの SSH 鍵や SSH agent ソケットは VM に共有しない。Git bundle の上限は 64 MiB。認証付き clone/fetch は対象外。
 
-登録を解除するには `./sandbox.sh prepare /path/to/project --no-git` を実行する。接続先を変更する場合は解除後に `origin` を設定し直して再登録する。設計は [ADR 0005](docs/adr/0005-host-git-delegation.md) を参照する。
+許可先の変更はセッション終了後に行う。例えば `./sandbox.sh git-revoke OWNER/REPO` で解除する。`git-list` には旧プロファイルの登録先も Legacy として表示する。継続して使う場合は明示的に許可する。
 
 ## 残る検証と制約
 
@@ -116,4 +134,4 @@ VM 内ではコミット後、現在のブランチを `sandbox-git push` で送
 ## 設計資料
 
 - [用語集](GLOSSARY.md)
-- [設計判断（ADR）](docs/adr/)
+- [共通のエージェント隔離環境の設計](.scratch/shared-workspace/spec.md)
