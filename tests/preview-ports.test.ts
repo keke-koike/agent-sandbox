@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parsePreviewPort, PreviewPorts } from "../scripts/preview-ports.ts";
+import { parsePreviewPort, PreviewPorts } from "../scripts/mcp-tools/preview-ports.ts";
 
 function fixture() {
   const calls: string[][] = [];
@@ -16,8 +16,12 @@ function fixture() {
   let nextPort = 49153;
   const read = (args: string[]): string => {
     calls.push(args);
-    if (args[0] === "inspect") return JSON.stringify({ id: options.id, state: options.state });
-    if (args[1] === "ls") return JSON.stringify(mappings);
+    if (args[0] === "inspect") {
+      return JSON.stringify({ id: options.id, state: options.state });
+    }
+    if (args[1] === "ls") {
+      return JSON.stringify(mappings);
+    }
     const parts = args[3].split("/")[0].split(":");
     const sandboxPort = Number(parts.at(-1));
     if (args[1] === "publish") {
@@ -28,13 +32,19 @@ function fixture() {
         protocol: "tcp4",
       };
       mappings.push(mapping);
-      if (options.publishError) throw new Error("publish failed after change");
+      if (options.publishError) {
+        throw new Error("publish failed after change");
+      }
       return options.output ?? JSON.stringify([{ action: "published", ...mapping }]);
     }
     if (args[1] === "unpublish") {
-      if (options.unpublishFailure === sandboxPort) throw new Error("unpublish failed");
+      if (options.unpublishFailure === sandboxPort) {
+        throw new Error("unpublish failed");
+      }
       const index = mappings.findIndex((mapping) => mapping.sandbox_port === sandboxPort);
-      if (index >= 0) mappings.splice(index, 1);
+      if (index >= 0) {
+        mappings.splice(index, 1);
+      }
       return "";
     }
     throw new Error(`unexpected command ${args.join(" ")}`);
@@ -43,7 +53,9 @@ function fixture() {
 }
 
 test("MCPのポート入力は厳密な整数とportのみを受理する", () => {
-  for (const port of [1, 65535, 5173]) assert.equal(parsePreviewPort({ port }), port);
+  for (const port of [1, 65535, 5173]) {
+    assert.equal(parsePreviewPort({ port }), port);
+  }
   for (const invalid of [
     null,
     [],

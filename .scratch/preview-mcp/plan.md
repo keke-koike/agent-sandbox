@@ -31,12 +31,12 @@
 
 | ファイル | 責務 |
 | --- | --- |
-| `scripts/preview-ports.ts` | 固定・動的ポート公開、sbx JSON の検証、所有する公開の解除 |
-| `scripts/preview-bridge.ts` | セッション内のソケットと要求・応答、受付終了 |
-| `scripts/preview-mcp.ts` | SDK を使った stdio MCP Tool。ソケットを介して URL を取得 |
-| `scripts/preview-session.ts` | ホスト上のセッション専用 MCP 登録・読み込み・取り外し・登録削除 |
-| `scripts/session.ts` | 既存の run/resume のライフサイクルに上記を組み込む |
-| `scripts/sbx.ts` | 既存の識別子照合・コマンド呼び出しを再利用 |
+| `scripts/mcp-tools/preview-ports.ts` | 固定・動的ポート公開、sbx JSON の検証、所有する公開の解除 |
+| `scripts/mcp-tools/preview-bridge.ts` | セッション内のソケットと要求・応答、受付終了 |
+| `scripts/mcp-tools/preview-mcp.ts` | SDK を使った stdio MCP Tool。ソケットを介して URL を取得 |
+| `scripts/mcp-tools/preview-session.ts` | ホスト上のセッション専用 MCP 登録・読み込み・取り外し・登録削除 |
+| `scripts/sandbox/session.ts` | 既存の run/resume のライフサイクルに上記を組み込む |
+| `scripts/sandbox/sbx.ts` | 既存の識別子照合・コマンド呼び出しを再利用 |
 | `tests/preview-ports.test.ts` | sbx の呼び出し規約とエラー・再利用の検証 |
 | `tests/preview-mcp.test.ts` | 実 stdio MCP Client → Unix socket → 公開処理の検証 |
 | `tests/session.test.ts`、`tests/fixtures/sbx.cjs` | 実 CLI の起動・終了順序と既存の回帰検証 |
@@ -46,7 +46,7 @@
 
 ### Task 1: 固定・動的ポート公開の統合
 
-**Files:** Create `scripts/preview-ports.ts`, `tests/preview-ports.test.ts`; Modify `scripts/sbx.ts` if needed for reader injection.
+**Files:** Create `scripts/mcp-tools/preview-ports.ts`, `tests/preview-ports.test.ts`; Modify `scripts/sandbox/sbx.ts` if needed for reader injection.
 
 **Interfaces:** `PreviewPorts(expectedId: string, read: (args: string[]) => string = readSbx)` は `publishFixed(port: number): string`、`publishDynamic(port: number): string`、`releaseAll(): void` を提供する。`parsePreviewPort(input: unknown): number` は `{port: integer}` のみを受理する。後続タスクはこの一つのインスタンスをセッションで共有する。
 
@@ -57,13 +57,13 @@
 - [ ] 上記インターフェースを実装する。既存の `inspectSandboxWithIdentity` と `readSbx` を再利用し、テストでは reader を差し替える。固定公開は停止状態からでも可能、動的公開は `running` を要求する。`sbx port ls agent-workspace --json` から同一ポートの既存 `127.0.0.1` / `tcp4` マッピングを照合し、実際の割り当て結果を URL に使う。IPv4 のみの spec をコマンド引数として組み立てる。
 - [ ] 解除対象は検査済みの VM ポートと spec を公開前に記録し、公開後の部分失敗でも追跡できるようにする。開始時に公開が空である既存条件のもと、`releaseAll` は実際のマッピングを照会して記録済みのポートだけを解除する。固定は `127.0.0.1:<port>:<port>/tcp4`、動的は `<port>/tcp4`（停止済みの非アクティブな自動割り当ても除去できる）を指定する。全解除を試み、失敗を集約する。任意の管理外マッピングは解除しない。
 - [ ] `node --test tests/preview-ports.test.ts` と `npm run typecheck` を実行し成功を確認する。
-- [ ] `git add -- scripts/preview-ports.ts scripts/sbx.ts tests/preview-ports.test.ts`、`git commit -m "feat: manage sandbox preview port mappings"`。
+- [ ] `git add -- scripts/mcp-tools/preview-ports.ts scripts/sandbox/sbx.ts tests/preview-ports.test.ts`、`git commit -m "feat: manage sandbox preview port mappings"`。
 
 ### Task 2: セッション専用 IPC と MCP Tool
 
-**Files:** Create `scripts/preview-bridge.ts`, `scripts/preview-mcp.ts`, `tests/preview-mcp.test.ts`; Modify `package.json`, `package-lock.json`, `pnpm-lock.yaml`.
+**Files:** Create `scripts/mcp-tools/preview-bridge.ts`, `scripts/mcp-tools/preview-mcp.ts`, `tests/preview-mcp.test.ts`; Modify `package.json`, `package-lock.json`, `pnpm-lock.yaml`.
 
-**Interfaces:** `openPreviewBridge(publish: (port: number) => string): Promise<{ socketPath: string; close(): Promise<void> }>`、`requestPreview(socketPath: string, port: number): Promise<string>`。MCP サーバーは `node scripts/preview-mcp.ts <socketPath>` で起動し、`publish_preview` を一つだけ登録する。Task 1 の `parsePreviewPort` を両境界で再利用する。
+**Interfaces:** `openPreviewBridge(publish: (port: number) => string): Promise<{ socketPath: string; close(): Promise<void> }>`、`requestPreview(socketPath: string, port: number): Promise<string>`。MCP サーバーは `node scripts/mcp-tools/preview-mcp.ts <socketPath>` で起動し、`publish_preview` を一つだけ登録する。Task 1 の `parsePreviewPort` を両境界で再利用する。
 
 - [ ] `npm install --save-exact @modelcontextprotocol/sdk@1.32.3` と `pnpm import` を実行し、依存関係・lockfile を更新する。SDK の `Server`、`StdioServerTransport`、`ListToolsRequestSchema`、`CallToolRequestSchema`、テスト用 `Client`、`StdioClientTransport` を利用する。
 - [ ] **失敗するテストを追加。** 実ソケットの `requestPreview` を２件並行して呼び、指定ポートが重ならず順次 publish callback に渡され、各要求に対応する URL が返る。ディレクトリが共有外で mode `0700` 相当、閉鎖後の要求が拒否され、ソケットが消えることを確認する。無効な JSON、余分なキー、過大なリクエスト（1 KiB 上限）では callback が呼ばれないことを確認する。
@@ -72,21 +72,21 @@
 - [ ] `openPreviewBridge`・`requestPreview` を実装する。macOS のソケットパス上限に収まるよう `/private/tmp` 直下に `mkdtemp` で固有ディレクトリを作成する。改行区切りの JSON １要求 `{port: number}`、１応答 `{url: string}` または `{error: string}`、入力・応答サイズ上限と 60 秒の要求タイムアウトを設定する。publish は同期処理として一元化し、閉鎖時は新規受付を止めて既存ソケットを閉じ、ディレクトリを削除する。内部コマンドや環境情報をエラー応答に含めない。
 - [ ] MCP エントリーを実装する。ツールの JSON schema は `port` integer、minimum `1`、maximum `65535`、`required:["port"]`、`additionalProperties:false`。ツール説明に「起動済み VM 内の HTTP 開発サーバーを Mac の localhost に公開し、ブラウザ用 URL を返す。必要に応じて VM 内で `0.0.0.0` にバインドする」と記述する。`requestPreview` 以外のホスト操作を提供しない。stdout は MCP プロトコル専用。
 - [ ] `node --test tests/preview-ports.test.ts tests/preview-mcp.test.ts`、`npm run typecheck` を実行し成功を確認する。
-- [ ] `git add -- scripts/preview-bridge.ts scripts/preview-mcp.ts tests/preview-mcp.test.ts package.json package-lock.json pnpm-lock.yaml`、`git commit -m "feat: serve sandbox preview MCP tool over session IPC"`。
+- [ ] `git add -- scripts/mcp-tools/preview-bridge.ts scripts/mcp-tools/preview-mcp.ts tests/preview-mcp.test.ts package.json package-lock.json pnpm-lock.yaml`、`git commit -m "feat: serve sandbox preview MCP tool over session IPC"`。
 
 ### Task 3: run / resume と終了処理への統合
 
-**Files:** Create `scripts/preview-session.ts`; Modify `scripts/session.ts`, `tests/session.test.ts`, `tests/fixtures/sbx.cjs`.
+**Files:** Create `scripts/mcp-tools/preview-session.ts`; Modify `scripts/sandbox/session.ts`, `tests/session.test.ts`, `tests/fixtures/sbx.cjs`.
 
 **Interfaces:** `openPreviewSession(expectedId: string, publish: (port: number) => string): Promise<{ close(): Promise<void> }>` は Task 2 のブリッジとセッション専用 MCP を用意する。`close()` は重複して呼んでも安全であり、ブリッジ閉鎖、MCP 取り外し、登録の削除を試みる。追加の実機検証で、MCP 読み込み・取り外しともに VM が停止中でも実行でき、停止状態と同一 ID が保持されることを確認した。
 
-- [ ] **失敗するテストを追加。** CLI fixture に sbx のポート・MCP の状態を保存するスタブを追加する。`run` と `resume` の両方で、事前公開・MCP登録/読み込みが Codex 起動前、受付終了・MCP 取り外し・登録削除・公開解除・VM停止が終了時に実行されることを検証する。fixture の `run` から登録引数のソケットに接続し `publish_preview` 相当の要求を送り、実際に動的公開と URL 応答を検証する。引数は固有の登録名と `process.execPath`、`--dir REPOSITORY`、`scripts/preview-mcp.ts,<socketPath>` のみに限定する。
+- [ ] **失敗するテストを追加。** CLI fixture に sbx のポート・MCP の状態を保存するスタブを追加する。`run` と `resume` の両方で、事前公開・MCP登録/読み込みが Codex 起動前、受付終了・MCP 取り外し・登録削除・公開解除・VM停止が終了時に実行されることを検証する。fixture の `run` から登録引数のソケットに接続し `publish_preview` 相当の要求を送り、実際に動的公開と URL 応答を検証する。引数は固有の登録名と `process.execPath`、`--dir REPOSITORY`、`scripts/mcp-tools/preview-mcp.ts,<socketPath>` のみに限定する。
 - [ ] **失敗するテストを追加。** 同時公開、セッション途中のネットワーク変更、Codex 異常終了、MCP 登録/読み込み失敗、個別の解除/取り外し失敗、GitHub 認証設定失敗の場合を検証する。失敗時も残る解除を試みて stop が選ばれること、元のエラーまたは集約エラーが返ること、管理対象 ID 不一致の場合は別 VM に変更を加えないことを確認する。OAuth や既存構成の検査違反の場合は MCP 登録されない。既存 CLI テストの固定 publish の引数と順序だけを新しい挙動に合わせて更新する。
 - [ ] `node --test tests/session.test.ts` を実行し失敗することを確認する。
-- [ ] `openPreviewSession` を実装する。ブリッジ作成後、セッションごとに `agent-preview-<UUID>` の固有名を生成する。`sbx mcp add <name> --command <process.execPath> --dir <REPOSITORY> --args scripts/preview-mcp.ts,<socketPath>`、`sbx mcp load <name> --sandbox agent-workspace` を利用する。load と unload の直前に `inspectSandboxWithIdentity` で対象 ID を確認する。起動途中の失敗でも後始末を試みる。登録・ロード途中の失敗時は `sbx mcp ls --quiet` と対象 VM の inspect で固有名の登録・ロード状態を確認し、作成された登録だけを解除する。終了時はブリッジ閉鎖、`sbx mcp unload <name> --sandbox agent-workspace`、`sbx mcp rm --force <name>` を行う。登録・取り外しの失敗を黙殺しない。
+- [ ] `openPreviewSession` を実装する。ブリッジ作成後、セッションごとに `agent-preview-<UUID>` の固有名を生成する。`sbx mcp add <name> --command <process.execPath> --dir <REPOSITORY> --args scripts/mcp-tools/preview-mcp.ts,<socketPath>`、`sbx mcp load <name> --sandbox agent-workspace` を利用する。load と unload の直前に `inspectSandboxWithIdentity` で対象 ID を確認する。起動途中の失敗でも後始末を試みる。登録・ロード途中の失敗時は `sbx mcp ls --quiet` と対象 VM の inspect で固有名の登録・ロード状態を確認し、作成された登録だけを解除する。終了時はブリッジ閉鎖、`sbx mcp unload <name> --sandbox agent-workspace`、`sbx mcp rm --force <name>` を行う。登録・取り外しの失敗を黙殺しない。
 - [ ] `startSession` で `PreviewPorts(record.id)` を作り、既存の固定公開を `publishFixed` に置き換える（変数名 `publisher`）。OAuth・設定・事前公開の検査の後、GitHub 設定成功後に `openPreviewSession(record.id, (port) => publisher.publishDynamic(port))` で専用 MCP をロードして Codex を開始する。ネットワーク変化・割り込み検知を維持し、終了処理を `previewSession?.close()`、`publisher.releaseAll()`、既存の `sbx stop` の順に統一する。各段階の失敗でも残りを試みる。停止・解除前の識別子照合を行い、別 VM に対する処理は拒否する。既存 `prepareProfile` の `static none` 制約は維持する。
 - [ ] `node --test tests/session.test.ts`、`npm run format` を実施した上で `npm test`、`npm run typecheck`、`npm run lint` を実行し、全て成功を確認する。
-- [ ] `git add -- scripts/preview-session.ts scripts/session.ts tests/session.test.ts tests/fixtures/sbx.cjs`、`git commit -m "feat: scope preview MCP tools to sandbox sessions"`。
+- [ ] `git add -- scripts/mcp-tools/preview-session.ts scripts/sandbox/session.ts tests/session.test.ts tests/fixtures/sbx.cjs`、`git commit -m "feat: scope preview MCP tools to sandbox sessions"`。
 
 ### Task 4: 利用方法と実機の受入確認
 

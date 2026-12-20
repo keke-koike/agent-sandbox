@@ -17,9 +17,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
-import { localNetworks } from "../scripts/network.ts";
-import { REPOSITORY, resolvePath } from "../scripts/workspace.ts";
-import { PRIVATE_NETWORKS } from "../scripts/sbx.ts";
+import { localNetworks } from "../scripts/sandbox/network.ts";
+import { REPOSITORY, resolvePath } from "../scripts/sandbox/workspace.ts";
+import { PRIVATE_NETWORKS } from "../scripts/sandbox/sbx.ts";
 
 /**
  * 管理リポジトリと sbx のスタブを一時ディレクトリに用意して、実際の CLI を検証できるようにする。

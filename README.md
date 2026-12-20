@@ -97,7 +97,7 @@ agent-sandbox/
 
 ## 開発ツール
 
-公式 Codex kit に Node.js・npm・TypeScript・Python・Git を用意する。ツールの追加と版の指定は [install_dev_tools.sh](scripts/install_dev_tools.sh)、kit の指定は [profile.ts](scripts/profile.ts) を参照する。プロジェクトが指定する版や lockfile を優先する。
+公式 Codex kit に Node.js・npm・TypeScript・Python・Git を用意する。ツールの追加と版の指定は [install_dev_tools.sh](scripts/sandbox/install_dev_tools.sh)、kit の指定は [profile.ts](scripts/sandbox/profile.ts) を参照する。プロジェクトが指定する版や lockfile を優先する。
 
 ## 検証
 

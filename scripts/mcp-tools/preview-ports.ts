@@ -1,5 +1,5 @@
-import { inspectSandboxWithIdentity, readSbx } from "./sbx.ts";
-import { SANDBOX_NAME } from "./workspace.ts";
+import { inspectSandboxWithIdentity, readSbx } from "../sandbox/sbx.ts";
+import { SANDBOX_NAME } from "../sandbox/workspace.ts";
 
 type PortMapping = {
   sandbox_port: number;
@@ -84,7 +84,9 @@ export class PreviewPorts {
     // コマンド成功後の出力解析失敗でも解除できるように、先に要求した公開を記録する。
     this.owned.set(port, spec);
     const result = readMappings(this.read(["port", "publish", SANDBOX_NAME, spec, "--json"]));
-    if (result.length !== 1) throw new Error("Invalid preview port mapping count");
+    if (result.length !== 1) {
+      throw new Error("Invalid preview port mapping count");
+    }
     return previewUrl(result[0], port, fixedHostPort);
   }
 
@@ -97,13 +99,16 @@ export class PreviewPorts {
   publishDynamic(port: number): string {
     parsePreviewPort({ port });
     const details = inspectSandboxWithIdentity(SANDBOX_NAME, this.expectedId, this.read);
-    if (details.state !== "running")
+    if (details.state !== "running") {
       throw new Error("Sandbox must be running to publish a preview");
+    }
     return this.publish(port);
   }
 
   releaseAll(): void {
-    if (this.owned.size === 0) return;
+    if (this.owned.size === 0) {
+      return;
+    }
     inspectSandboxWithIdentity(SANDBOX_NAME, this.expectedId, this.read);
     const errors: unknown[] = [];
     let existing: PortMapping[] | undefined;
@@ -127,6 +132,8 @@ export class PreviewPorts {
         errors.push(error);
       }
     }
-    if (errors.length) throw new AggregateError(errors, "Failed to release preview ports");
+    if (errors.length) {
+      throw new AggregateError(errors, "Failed to release preview ports");
+    }
   }
 }
