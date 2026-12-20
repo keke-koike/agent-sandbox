@@ -34,7 +34,7 @@ import {
 import type { SandboxDetails } from "./sbx.ts";
 import { localNetworks } from "./network.ts";
 import { startSession } from "./session.ts";
-import { withPreviewLock } from "./preview-lock.ts";
+import { previewMapping, stopWithPreviews, withPortLock } from "./ports.ts";
 import { verifyNetwork } from "./verify-network.ts";
 
 const PROFILE_RECORD_PATH = join(PROFILE_DIRECTORY, `${SANDBOX_NAME}.json`);
@@ -54,7 +54,12 @@ type LockedOperation =
   | { command: "prepare" | "refresh-network" | "cache-clear" }
   | { command: "reset"; confirmed: boolean };
 
-export type ProfileOperation = LockedOperation | { command: "status" } | { command: "stop" };
+export type ProfileOperation =
+  | LockedOperation
+  | { command: "status" }
+  | { command: "stop" }
+  | { command: "publish"; port: number }
+  | { command: "unpublish"; port: number };
 
 /**
  * 共通 VM の管理操作を実行する。
@@ -74,11 +79,30 @@ export async function executeProfileOperation(
     sbx(["inspect", SANDBOX_NAME]);
     return;
   }
-  if (operation.command === "stop") {
-    // セッション管理ロックを取得せず、公開処理が完了してから停止する。
-    await withPreviewLock(() => {
-      inspectRegisteredProfile();
-      sbx(["stop", SANDBOX_NAME]);
+  if (
+    operation.command === "stop" ||
+    operation.command === "publish" ||
+    operation.command === "unpublish"
+  ) {
+    withPortLock(() => {
+      const { record, details } = inspectRegisteredProfile();
+      if (operation.command === "stop") {
+        stopWithPreviews();
+        return;
+      }
+      if (operation.command === "publish") {
+        if (details.state !== "running") {
+          throw new Error("Sandbox must be running to publish a preview");
+        }
+        if (!isDeepStrictEqual(localNetworks(), record.networks)) {
+          throw new Error("Host network changed; stop the sandbox");
+        }
+        checkSandboxConfiguration(details);
+      }
+      sbx(["port", operation.command, SANDBOX_NAME, previewMapping(operation.port)]);
+      if (operation.command === "publish") {
+        console.log(`http://127.0.0.1:${operation.port}/`);
+      }
     });
     return;
   }

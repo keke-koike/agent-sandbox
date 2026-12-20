@@ -17,9 +17,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
-import { localNetworks } from "../scripts/sandbox/network.ts";
-import { REPOSITORY, resolvePath } from "../scripts/sandbox/workspace.ts";
-import { PRIVATE_NETWORKS } from "../scripts/sandbox/sbx.ts";
+import { localNetworks } from "../scripts/network.ts";
+import { REPOSITORY, resolvePath } from "../scripts/workspace.ts";
+import { PRIVATE_NETWORKS } from "../scripts/sbx.ts";
 
 /**
  * 管理リポジトリと sbx のスタブを一時ディレクトリに用意して、実際の CLI を検証できるようにする。
@@ -31,7 +31,7 @@ function createCliFixture(t: TestContext) {
   const project = join(repository, "workspace");
   const bin = join(directory, "bin");
   const log = join(directory, "log");
-  const state = join(directory, "state.json");
+  const portState = join(directory, "ports.json");
   const changedNetwork = join(directory, "network-changed");
   const preload = join(directory, "network-fixture.mjs");
   for (const path of [repository, project, bin, join(repository, ".profiles")]) {
@@ -79,54 +79,29 @@ syncBuiltinESMExports();
       globalSecrets?: string[];
       sandboxSecrets?: string[];
       changeNetworkDuringSetup?: boolean;
-      changeNetworkDuringMcpAdd?: boolean;
       legacy?: boolean;
-      previewPorts?: number[];
-      failMcp?: "add" | "load" | "unload";
-      failUnpublish?: number;
-      failRun?: boolean;
-      replaceVm?: boolean;
-      changeNetworkDuringPublish?: boolean;
-      stopDuringPublish?: boolean;
+      running?: boolean;
+      runtimePort?: number;
     } = {},
   ) {
     writeFileSync(log, "");
-    writeFileSync(
-      state,
-      JSON.stringify({
-        id: "fixture-id",
-        status: "stopped",
-        registry: {},
-        loaded: [],
-        ports: [],
-        nextPort: 49153,
-      }),
-    );
+    writeFileSync(portState, "[]");
     rmSync(changedNetwork, { force: true });
     const result = spawnSync(join(repository, "sandbox.sh"), [command, ...args], {
       env: {
         ...process.env,
         PATH: `${bin}:${process.env.PATH}`,
         TEST_LOG: log,
-        TEST_STATE: state,
-        TEST_PREVIEW_PORTS: JSON.stringify(options.previewPorts ?? []),
-        TEST_FAIL_MCP: options.failMcp ?? "",
-        TEST_FAIL_UNPUBLISH: String(options.failUnpublish ?? ""),
-        TEST_FAIL_RUN: options.failRun ? "1" : "",
-        TEST_REPLACE_VM: options.replaceVm ? "1" : "",
-        TEST_CHANGE_DURING_PUBLISH: options.changeNetworkDuringPublish ? "1" : "",
-        TEST_STOP_DURING_PUBLISH: options.stopDuringPublish ? "1" : "",
+        TEST_PORT_STATE: portState,
+        TEST_RUNNING: options.running ? "1" : "",
+        TEST_RUNTIME_PORT: String(options.runtimePort ?? ""),
         TEST_NAME: name,
         TEST_PROJECT: project,
         TEST_AUTH: auth,
-        ...(options.changeNetwork ||
-        options.changeNetworkDuringSetup ||
-        options.changeNetworkDuringMcpAdd ||
-        options.changeNetworkDuringPublish
+        ...(options.changeNetwork || options.changeNetworkDuringSetup
           ? { NODE_OPTIONS: `--import=${preload}`, TEST_NETWORK_CHANGE: changedNetwork }
           : {}),
         TEST_NETWORK_CHANGE_DURING_SETUP: options.changeNetworkDuringSetup ? changedNetwork : "",
-        TEST_NETWORK_CHANGE_DURING_MCP_ADD: options.changeNetworkDuringMcpAdd ? changedNetwork : "",
         TEST_LEGACY: options.legacy ? "1" : "",
         TEST_UNREGISTERED: options.unregistered ? "1" : "",
         TEST_FAIL_GUEST: options.failGuest ? "1" : "",
@@ -144,10 +119,70 @@ syncBuiltinESMExports();
       .split("\n")
       .filter(Boolean)
       .map((line) => JSON.parse(line));
-    return { result, calls, state: JSON.parse(readFileSync(state, "utf8")) };
+    return { result, calls };
   }
   return { cli, name, recordPath, project };
 }
+
+test("起動中の共通 VM のポートを Mac のループバックに公開・解除できる", (t) => {
+  const { cli, name } = createCliFixture(t);
+  for (const port of ["5173", "8080"]) {
+    const published = cli("oauth · openai", "publish", [port], { running: true });
+    assert.equal(published.result.status, 0, published.result.stderr);
+    assert.ok(
+      published.calls.some(
+        (call) =>
+          JSON.stringify(call) ===
+          JSON.stringify(["port", "publish", name, `127.0.0.1:${port}:${port}/tcp4`]),
+      ),
+    );
+    assert.match(published.result.stdout, new RegExp(`http://127\\.0\\.0\\.1:${port}`));
+
+    const released = cli("oauth · openai", "unpublish", [port]);
+    assert.equal(released.result.status, 0, released.result.stderr);
+    assert.ok(
+      released.calls.some(
+        (call) =>
+          JSON.stringify(call) ===
+          JSON.stringify(["port", "unpublish", name, `127.0.0.1:${port}:${port}/tcp4`]),
+      ),
+    );
+  }
+});
+
+test("停止中の公開と不正なポート指定を拒否する", (t) => {
+  const { cli } = createCliFixture(t);
+  const stopped = cli("oauth · openai", "publish", ["5173"]);
+  assert.equal(stopped.result.status, 1);
+  assert.match(stopped.result.stderr, /must be running/);
+  assert.ok(!stopped.calls.some((call) => call[0] === "port"));
+  for (const command of ["publish", "unpublish"]) {
+    for (const arguments_ of [[], ["0"], ["65536"], ["0.0.0.0:5173"], ["5173", "8080"]]) {
+      const denied = cli("oauth · openai", command, arguments_, { running: true });
+      assert.equal(denied.result.status, 1);
+      assert.deepEqual(denied.calls, []);
+    }
+  }
+});
+
+test("run と resume の終了時に利用者が追加した公開ポートも解除する", (t) => {
+  const { cli, name } = createCliFixture(t);
+  for (const command of ["run", "resume"]) {
+    const { result, calls } = cli("oauth · openai", command, ["--port", "3000"], {
+      runtimePort: 5173,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(
+      calls.some(
+        (call) =>
+          call[0] === "port" &&
+          call[1] === "unpublish" &&
+          call.includes("127.0.0.1:5173:5173/tcp4"),
+      ),
+    );
+    assert.deepEqual(calls.at(-1), ["stop", name]);
+  }
+});
 
 test("OAuth 未設定時の起動を拒否し、セッション終了時やネットワーク変更時にポートを解除して VM を停止する", (t) => {
   const { cli, name, project } = createCliFixture(t);
@@ -164,7 +199,7 @@ test("OAuth 未設定時の起動を拒否し、セッション終了時やネ�
       (call) => call[0] === "run" || (call[0] === "port" && call[1] !== "ls"),
     );
     assert.deepEqual(relevant, [
-      ["port", "publish", name, "127.0.0.1:3000:3000/tcp4", "--json"],
+      ["port", "publish", name, "127.0.0.1:3000:3000/tcp4"],
       [
         "run",
         "--name",
@@ -263,6 +298,8 @@ test("登録情報のプロジェクトパスまたは識別子が一致しな�
     "resume",
     "status",
     "stop",
+    "publish",
+    "unpublish",
     "reset",
     "refresh-network",
     "cache-clear",
@@ -274,7 +311,11 @@ test("登録情報のプロジェクトパスまたは識別子が一致しな�
       const { result, calls } = cli(
         "oauth · openai",
         command,
-        command === "reset" ? ["--yes"] : [],
+        command === "reset"
+          ? ["--yes"]
+          : ["publish", "unpublish"].includes(command)
+            ? ["5173"]
+            : [],
       );
       assert.equal(result.status, 1, command);
       assert.match(result.stderr, error, command);
@@ -371,6 +412,7 @@ test("管理ロック保持中かつホスト設定に問題がある場合で�
         assert.equal(result.status, 0, result.stderr);
         assert.deepEqual(calls, [
           ["inspect", name, "--format", "json"],
+          ...(command === "stop" ? [["port", "ls", name, "--json"]] : []),
           [command === "status" ? "inspect" : "stop", name],
         ]);
       }
@@ -453,129 +495,4 @@ test("workspace 内の Git 設定が共有範囲外の作業ツリーを指す�
   assert.equal(result.status, 1);
   assert.match(result.stderr, /outside the workspace/);
   assert.ok(!calls.some((call) => call[0] === "run"));
-});
-
-test("runとresumeで専用MCP Toolを公開し固定・動的ポートを終了時に解除する", (t) => {
-  const { cli, name } = createCliFixture(t);
-  for (const command of ["run", "resume"]) {
-    const { result, calls, state } = cli("oauth · openai", command, ["--port", "3000"], {
-      previewPorts: [3000, 5173, 5173, 8080],
-    });
-    assert.equal(result.status, 0, result.stderr);
-    assert.match(
-      result.stdout,
-      /http:\/\/127\.0\.0\.1:3000\/\nhttp:\/\/127\.0\.0\.1:49153\/\nhttp:\/\/127\.0\.0\.1:49153\/\nhttp:\/\/127\.0\.0\.1:49154\//,
-    );
-    const add = calls.find((call) => call[0] === "mcp" && call[1] === "add");
-    assert.ok(add);
-    const mcpName = add[2];
-    assert.match(mcpName, /^agent-preview-/);
-    assert.equal(add[3], "--url");
-    assert.match(add[4], /^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
-    assert.equal(add[5], "--header");
-    assert.match(add[6], /^x-agent-preview-token: [a-f0-9]{64}$/);
-    assert.deepEqual(add.slice(7), ["--sandbox-identity-headers", "--skip-auth"]);
-    const load = calls.findIndex((call) => call[0] === "mcp" && call[1] === "load");
-    const run = calls.findIndex((call) => call[0] === "run");
-    const unload = calls.findIndex((call) => call[0] === "mcp" && call[1] === "unload");
-    const remove = calls.findIndex((call) => call[0] === "mcp" && call[1] === "rm");
-    const unpublish = calls.findIndex((call) => call[0] === "port" && call[1] === "unpublish");
-    assert.ok(load < run && run < unload && unload < remove && remove < unpublish);
-    assert.deepEqual(calls[load], ["mcp", "load", mcpName, "--sandbox", name]);
-    assert.deepEqual(calls[unload], ["mcp", "unload", mcpName, "--sandbox", name]);
-    assert.deepEqual(calls[remove], ["mcp", "rm", "--force", mcpName]);
-    assert.equal(calls.filter((call) => call[1] === "publish").length, 3);
-    assert.deepEqual(state.ports, []);
-    assert.deepEqual(state.loaded, []);
-    assert.deepEqual(state.registry, {});
-    assert.equal(state.status, "stopped");
-  }
-});
-
-test("MCPやセッションの失敗時にも登録・ポート・VMの後始末を試行する", (t) => {
-  const { cli, name } = createCliFixture(t);
-  for (const options of [
-    { failMcp: "add" as const },
-    { failMcp: "load" as const },
-    { failMcp: "unload" as const },
-    { failRun: true },
-    { failUnpublish: 3000 },
-    { changeNetwork: true, previewPorts: [5173] },
-  ]) {
-    const { result, calls, state } = cli("oauth · openai", "run", ["--port", "3000"], options);
-    assert.equal(result.status, 1, result.stdout);
-    if ("failMcp" in options && options.failMcp === "add") {
-      const add = calls.find((call) => call[0] === "mcp" && call[1] === "add")!;
-      const token = add[6].split(": ")[1];
-      assert.ok(!result.stderr.includes(token), "MCP registration error must not reveal its token");
-    }
-    assert.ok(calls.some((call) => call[0] === "mcp" && call[1] === "rm"));
-    assert.deepEqual(calls.at(-1), ["stop", name]);
-    assert.equal(state.status, "stopped");
-    assert.deepEqual(state.registry, {});
-    if (!("failUnpublish" in options)) {
-      assert.deepEqual(state.ports, []);
-    }
-    if (!("failMcp" in options) || options.failMcp !== "unload") {
-      assert.deepEqual(state.loaded, []);
-    }
-  }
-  const replacement = cli("oauth · openai", "run", ["--port", "3000"], { replaceVm: true });
-  assert.equal(replacement.result.status, 1);
-  assert.match(replacement.result.stderr, /identity changed|cleanup/i);
-  const afterRun = replacement.calls.slice(
-    replacement.calls.findIndex((call) => call[0] === "run") + 1,
-  );
-  assert.ok(
-    !afterRun.some((call) => call[0] === "stop" || call[1] === "unpublish" || call[1] === "unload"),
-  );
-});
-
-test("動的公開が遅延してもネットワーク変更で速やかに停止し後始末する", (t) => {
-  const { cli, name } = createCliFixture(t);
-  const started = performance.now();
-  const { result, calls, state } = cli("oauth · openai", "run", [], {
-    previewPorts: [5173],
-    changeNetworkDuringPublish: true,
-  });
-  assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, /Host network changed/);
-  assert.ok(
-    performance.now() - started < 6000,
-    "network monitor must not wait for the slow publish",
-  );
-  assert.deepEqual(calls.at(-1), ["stop", name]);
-  assert.deepEqual(state.ports, []);
-  assert.deepEqual(state.loaded, []);
-});
-
-test("MCP登録が遅延してもネットワーク変更で中断し後始末する", (t) => {
-  const { cli, name } = createCliFixture(t);
-  const started = performance.now();
-  const { result, calls, state } = cli("oauth · openai", "run", ["--port", "3000"], {
-    changeNetworkDuringMcpAdd: true,
-  });
-  assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, /Host network changed/);
-  assert.ok(performance.now() - started < 6000, "registration must be cancelled promptly");
-  assert.ok(!calls.some((call) => call[0] === "run"));
-  assert.deepEqual(calls.at(-1), ["stop", name]);
-  assert.deepEqual(state.registry, {});
-  assert.deepEqual(state.loaded, []);
-  assert.deepEqual(state.ports, []);
-});
-
-test("外部のstopと動的公開を直列化し停止後にVMを再起動しない", (t) => {
-  const { cli, name } = createCliFixture(t);
-  const { result, calls, state } = cli("oauth · openai", "run", [], {
-    previewPorts: [5173],
-    stopDuringPublish: true,
-  });
-  assert.equal(result.status, 0, result.stderr);
-  const publish = calls.findIndex((call) => call[1] === "publish");
-  const externalStop = calls.findIndex((call, index) => index > publish && call[0] === "stop");
-  assert.ok(externalStop > publish);
-  assert.deepEqual(calls.at(-1), ["stop", name]);
-  assert.deepEqual(state.ports, []);
-  assert.equal(state.status, "stopped");
 });

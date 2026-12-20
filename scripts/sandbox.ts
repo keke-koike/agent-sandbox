@@ -9,6 +9,8 @@ const COMMAND_OPTIONS = {
   resume: " [--port PORT]...",
   status: "",
   stop: "",
+  publish: " PORT",
+  unpublish: " PORT",
   reset: " --yes",
   "refresh-network": "",
   "cache-clear": "",
@@ -57,6 +59,12 @@ function parseCommand(args: string[]): ProfileOperation | undefined {
     usage(command);
     return;
   }
+  if (command === "publish" || command === "unpublish") {
+    if (positionals.length !== 1) {
+      throw new Error("Specify one port");
+    }
+    return { command, port: parsePort(positionals[0]) };
+  }
   if (positionals.length) {
     throw new Error("Unexpected positional arguments");
   }
@@ -66,14 +74,16 @@ function parseCommand(args: string[]): ProfileOperation | undefined {
   if (!isSessionCommand) {
     return { command };
   }
-  const ports = ((values.port ?? []) as string[]).map((value) => {
-    const port = Number(value);
-    if (!/^\+?\d+$/.test(value) || port < 1 || port > 65535) {
-      throw new Error("Port must be between 1 and 65535");
-    }
-    return port;
-  });
+  const ports = ((values.port ?? []) as string[]).map(parsePort);
   return { command, ports: [...new Set(ports)] };
+}
+
+function parsePort(value: string): number {
+  const port = Number(value);
+  if (!/^\+?\d+$/.test(value) || port < 1 || port > 65535) {
+    throw new Error("Port must be between 1 and 65535");
+  }
+  return port;
 }
 
 /**

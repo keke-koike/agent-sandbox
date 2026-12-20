@@ -1,9 +1,7 @@
 import { once } from "node:events";
-import { PreviewPorts } from "../mcp-tools/preview-ports.ts";
-import { openPreviewSession } from "../mcp-tools/preview-session.ts";
 import { isDeepStrictEqual } from "node:util";
 import { localNetworks } from "./network.ts";
-import { withPreviewLock } from "./preview-lock.ts";
+import { previewMapping, stopWithPreviews, withPortLock } from "./ports.ts";
 import { SANDBOX_NAME, WORKSPACE_DIRECTORY } from "./workspace.ts";
 import {
   checkAllowedCredentials,
@@ -37,9 +35,6 @@ export async function startSession(
   if (!isEmptyCollection(JSON.parse(readSbx(["port", "ls", name, "--json"])))) {
     throw new Error("Existing port mappings must be reviewed and removed before launch");
   }
-  const publisher = new PreviewPorts(record.id);
-  let previewSession: Awaited<ReturnType<typeof openPreviewSession>> | undefined;
-  const failures: unknown[] = [];
   let child: ReturnType<typeof spawnSbx> | undefined;
   const sessionAbort = new AbortController();
   let monitor: ReturnType<typeof setInterval> | undefined;
@@ -64,14 +59,11 @@ export async function startSession(
           checkNetwork();
         } catch (error) {
           reject(error);
-          sessionAbort.abort(error);
         }
       }, 1000);
     });
-    // セッション開始前の非同期処理中にも、ネットワーク変更の拒否を保持する。
-    void networkChanged.catch(() => {});
     for (const port of ports) {
-      await publisher.publishFixed(port, sessionAbort.signal);
+      withPortLock(() => sbx(["port", "publish", name, previewMapping(port)]));
     }
     const args = ["run", "--name", name, "--workdir", WORKSPACE_DIRECTORY];
     if (secrets.includes("github")) {
@@ -100,20 +92,6 @@ export async function startSession(
     }
     sessionAbort.signal.throwIfAborted();
     checkNetwork();
-    previewSession = await openPreviewSession(
-      record.id,
-      (port) =>
-        withPreviewLock(async () => {
-          sessionAbort.signal.throwIfAborted();
-          checkNetwork();
-          const url = await publisher.publishDynamic(port, sessionAbort.signal);
-          checkNetwork();
-          return url;
-        }, sessionAbort.signal),
-      sessionAbort.signal,
-    );
-    sessionAbort.signal.throwIfAborted();
-    checkNetwork();
     if (command === "resume") {
       args.push("--", "resume");
     }
@@ -128,42 +106,21 @@ export async function startSession(
     if (status !== 0) {
       throw new Error(`Codex session exited with status ${signal ?? status}`);
     }
-  } catch (error) {
-    failures.push(error);
   } finally {
-    // 受付を終了してから公開を解除する。個別の失敗でも残りの後始末を試みる。
+    // ポートの解除に失敗した場合にも VM を停止し、シグナルハンドラを必ず元に戻す。
     clearInterval(monitor);
-    sessionAbort.abort();
-    if (child && child.exitCode === null && child.signalCode === null) {
-      child.kill();
-    }
     try {
-      await previewSession?.close();
-    } catch (error) {
-      failures.push(error);
-    }
-    try {
-      await publisher.releaseAll();
-    } catch (error) {
-      failures.push(error);
-    }
-    try {
-      inspectSandboxWithIdentity(name, record.id);
-      sbx(["stop", name]);
-    } catch (error) {
-      failures.push(error);
+      sessionAbort.abort();
+      if (child && child.exitCode === null && child.signalCode === null) {
+        child.kill();
+      }
+      withPortLock(() => {
+        inspectSandboxWithIdentity(name, record.id);
+        stopWithPreviews();
+      });
     } finally {
       process.off("SIGINT", interrupt);
       process.off("SIGTERM", interrupt);
     }
-  }
-  if (failures.length === 1) {
-    throw failures[0];
-  }
-  if (failures.length > 1) {
-    throw new AggregateError(
-      failures,
-      `Sandbox session cleanup failed: ${failures.map(String).join("; ")}`,
-    );
   }
 }

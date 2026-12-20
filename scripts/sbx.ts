@@ -1,6 +1,5 @@
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { promisify } from "node:util";
 
 // ホストへの合成ホスト名、プライベート IP、ループバックなどを拒否する。
 export const PRIVATE_NETWORKS = [
@@ -46,19 +45,6 @@ export function readSbx(args: string[]): string {
   return executeSbx(args, "pipe");
 }
 
-/** VMから要求された公開処理の間もネットワーク監視と中断を処理できるようにする。 */
-export async function readSbxAsync(args: string[], signal?: AbortSignal): Promise<string> {
-  signal?.throwIfAborted();
-  const { stdout } = await promisify(execFile)("sbx", ["--no-input", ...args], {
-    env: sbxEnvironment,
-    encoding: "utf8",
-    timeout: 15_000,
-    killSignal: "SIGKILL",
-    signal,
-  });
-  return stdout.trim();
-}
-
 export type SandboxDetails = {
   id?: string;
   state?: string;
@@ -74,44 +60,20 @@ export type SandboxDetails = {
 /**
  * sbx が返す sandbox の実際の構成を JSON として取得する。
  */
-export function inspectSandbox(name: string, read = readSbx): SandboxDetails {
-  return JSON.parse(read(["inspect", name, "--format", "json"]));
+export function inspectSandbox(name: string): SandboxDetails {
+  return JSON.parse(readSbx(["inspect", name, "--format", "json"]));
 }
 
 /**
  * 現在の sandbox が期待する識別子を持つことを確認して構成と状態を返す。
  */
-export function inspectSandboxWithIdentity(
-  name: string,
-  expectedId: string,
-  read = readSbx,
-): SandboxDetails {
-  return requireSandboxIdentity(inspectSandbox(name, read), name, expectedId);
-}
-
-function requireSandboxIdentity(
-  details: SandboxDetails,
-  name: string,
-  expectedId: string,
-): SandboxDetails {
+export function inspectSandboxWithIdentity(name: string, expectedId: string): SandboxDetails {
+  const details = inspectSandbox(name);
   // 同じ名前で外部から作り直された sandbox を管理対象と誤認しない。
   if (!details.id || details.id !== expectedId) {
     throw new Error(`Sandbox identity changed: ${name}`);
   }
   return details;
-}
-
-export async function inspectSandboxWithIdentityAsync(
-  name: string,
-  expectedId: string,
-  read: (args: string[], signal?: AbortSignal) => string | Promise<string> = readSbxAsync,
-  signal?: AbortSignal,
-): Promise<SandboxDetails> {
-  return requireSandboxIdentity(
-    JSON.parse(await read(["inspect", name, "--format", "json"], signal)),
-    name,
-    expectedId,
-  );
 }
 
 /**

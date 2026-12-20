@@ -12,7 +12,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-export const REPOSITORY = realpathSync.native(resolve(import.meta.dirname, "../.."));
+export const REPOSITORY = realpathSync.native(resolve(import.meta.dirname, ".."));
 export const PROFILE_DIRECTORY = join(REPOSITORY, ".profiles");
 export const WORKSPACE_DIRECTORY = join(REPOSITORY, "workspace");
 export const SANDBOX_NAME = "agent-workspace";

@@ -53,8 +53,6 @@ OAuth の値は sbx のホスト側ストアで管理する。
 ```text
 agent-sandbox/
 ├── scripts/
-│   ├── sandbox/
-│   └── mcp-tools/
 ├── tests/
 ├── workspace/
 │   ├── project-a/
@@ -80,11 +78,17 @@ agent-sandbox/
 
 `run` と `resume` は VM の準備も行い、起動前に OAuth、追加認証情報、既存のポート公開設定を確認する。`run` は workspace ルートから新しい Codex 会話を開始し、`resume` は共通 VM に保存された会話を選ぶ。対象のプロジェクトは VM 内で選択する。
 
-### 開発サーバーのプレビュー
+`--port` はプレビューが必要な場合に指定する。複数ポートは繰り返し指定できる。公開先は Mac の `127.0.0.1` に限定される。セッション終了や中断時には作成したポート公開を解除し、VM を停止する。
 
-ポートを事前指定せずに `./sandbox.sh run` を実行し、VM 内の Codex に「開発サーバーを起動して確認用 URL を出して」と依頼できる。Vite なら `npm run dev -- --host 0.0.0.0 --port 5173` で起動し、Codex が専用 MCP Tool `publish_preview({ port: 5173 })` を呼び出す。提示された `http://127.0.0.1:<ホスト側ポート>/` を Mac のブラウザで開く。ホスト側ポートは自動割り当てされ、同じ VM ポートへの要求は公開済み URL を再利用する。複数の開発サーバーも公開できる。
+起動中に開発サーバーのポートが決まった場合は、別の Mac のターミナルから公開・解除できる。
 
-事前にポートが分かっている場合は `--port` も使用できる。複数ポートは繰り返し指定できる。公開先はいずれも Mac の `127.0.0.1` に限定される。セッション終了や中断時には専用 MCP の取り外し、作成したポート公開の解除と VM の停止を行う。
+```sh
+./sandbox.sh publish 5173
+./sandbox.sh publish 8080
+./sandbox.sh unpublish 5173
+```
+
+例えば `publish 5173` の公開先は `http://127.0.0.1:5173/` となる。Mac と VM のポート番号は同じで、複数のポートを同時に公開できる。停止済み VM の公開は拒否する。VM 内の開発サーバーに必要な場合は `0.0.0.0` で待ち受ける。セッション終了時や `stop` でも公開を解除する。
 
 `status` と `stop` は起動中のセッションに対して別のターミナルから実行できる。外部から停止した場合、起動元のセッションコマンドは非ゼロで終了することがある。
 
@@ -103,7 +107,7 @@ agent-sandbox/
 
 ## 開発ツール
 
-公式 Codex kit に Node.js・npm・TypeScript・Python・Git を用意する。ツールの追加と版の指定は [install_dev_tools.sh](scripts/sandbox/install_dev_tools.sh)、kit の指定は [profile.ts](scripts/sandbox/profile.ts) を参照する。プロジェクトが指定する版や lockfile を優先する。
+公式 Codex kit に Node.js・npm・TypeScript・Python・Git を用意する。ツールの追加と版の指定は [install_dev_tools.sh](scripts/install_dev_tools.sh)、kit の指定は [profile.ts](scripts/profile.ts) を参照する。プロジェクトが指定する版や lockfile を優先する。
 
 ## 検証
 

@@ -12,7 +12,6 @@
     "format": "oxfmt scripts tests"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.3",
     "ip-address": "^10.7.7"
   },
   "devDependencies": {

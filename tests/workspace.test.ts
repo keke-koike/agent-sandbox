@@ -4,7 +4,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
-import { resolvePath, validateWorkspaceDirectory } from "../scripts/sandbox/workspace.ts";
+import { resolvePath, validateWorkspaceDirectory } from "../scripts/workspace.ts";
 
 /**
  * プロジェクトと共有範囲外のディレクトリを作成し、テスト終了時に削除する。
