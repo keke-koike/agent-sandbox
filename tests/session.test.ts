@@ -19,6 +19,7 @@ import type { TestContext } from "node:test";
 import { localNetworks } from "../scripts/network.ts";
 import { profileName, REPOSITORY, resolvePath } from "../scripts/project.ts";
 import { PRIVATE_NETWORKS } from "../scripts/sbx.ts";
+import { git } from "./fixtures/git.ts";
 
 /**
  * 管理リポジトリと sbx のスタブを一時ディレクトリに用意して、実際の CLI を検証できるようにする。
@@ -74,9 +75,14 @@ syncBuiltinESMExports();
       hostProxy?: string;
       changedMounts?: boolean;
       changedPolicy?: boolean;
+      failBridge?: boolean;
+      disconnectBridge?: boolean;
+      changeNetworkDuringBridge?: boolean;
+      changeNetworkDuringInstall?: boolean;
     } = {},
   ) {
     writeFileSync(log, "");
+    rmSync(changedNetwork, { force: true });
     const result = spawnSync(join(repository, "sandbox.sh"), [command, project, ...args], {
       env: {
         ...process.env,
@@ -85,9 +91,17 @@ syncBuiltinESMExports();
         TEST_NAME: name,
         TEST_PROJECT: project,
         TEST_AUTH: auth,
-        ...(options.changeNetwork
+        ...(options.changeNetwork ||
+        options.changeNetworkDuringBridge ||
+        options.changeNetworkDuringInstall
           ? { NODE_OPTIONS: `--import=${preload}`, TEST_NETWORK_CHANGE: changedNetwork }
           : {}),
+        TEST_FAIL_BRIDGE: options.failBridge ? "1" : "",
+        TEST_DISCONNECT_BRIDGE: options.disconnectBridge ? "1" : "",
+        TEST_NETWORK_CHANGE_DURING_BRIDGE: options.changeNetworkDuringBridge ? changedNetwork : "",
+        TEST_NETWORK_CHANGE_DURING_INSTALL: options.changeNetworkDuringInstall
+          ? changedNetwork
+          : "",
         TEST_UNREGISTERED: options.unregistered ? "1" : "",
         TEST_FAIL_GUEST: options.failGuest ? "1" : "",
         TEST_HOST_PROXY: options.hostProxy ?? "direct",
@@ -279,5 +293,85 @@ test("管理ロック保持中かつホスト設定に問題がある場合で�
     }
   } finally {
     closeSync(lock);
+  }
+});
+
+test("Git 代行役のリポジトリは origin から登録し、ゲストによる URL 変更で切り替わらない", (t) => {
+  const { cli, recordPath, project } = createCliFixture(t);
+  git(project, "init", "--template=");
+  git(project, "remote", "add", "origin", "ssh://other.example/repo");
+  const invalid = cli("oauth · openai", "prepare", ["--git"]);
+  assert.equal(invalid.result.status, 1);
+  assert.match(invalid.result.stderr, /GitHub push URL/);
+  git(project, "remote", "set-url", "origin", "https://github.com/other/fetch-only.git");
+  git(project, "remote", "set-url", "--push", "origin", "https://github.com/keke-koike/hello.git");
+  const registered = cli("oauth · openai", "prepare", ["--git"]);
+  assert.equal(registered.result.status, 0, registered.result.stderr);
+  assert.equal(JSON.parse(readFileSync(recordPath, "utf8")).gitRepository, "keke-koike/hello");
+  git(project, "remote", "set-url", "--push", "origin", "git@github.com:other/repo.git");
+  const changed = cli("oauth · openai", "prepare", ["--git"]);
+  assert.equal(changed.result.status, 1);
+  assert.match(changed.result.stderr, /Origin differs/);
+  const enabledRun = cli("oauth · openai", "run");
+  assert.equal(enabledRun.result.status, 0, enabledRun.result.stderr);
+  assert.ok(enabledRun.calls.some((call) => call[0] === "exec" && call.includes("bridge")));
+  assert.ok(
+    enabledRun.calls.some(
+      (call) => call[0] === "run" && call.some((arg) => arg.startsWith("SANDBOX_GIT_SOCKET=")),
+    ),
+  );
+  assert.equal(JSON.parse(readFileSync(recordPath, "utf8")).gitRepository, "keke-koike/hello");
+  const resumed = cli("oauth · openai", "resume");
+  assert.equal(resumed.result.status, 0, resumed.result.stderr);
+  function socketEnvironment(calls: string[][]) {
+    return calls
+      .find((call) => call[0] === "run")
+      ?.find((arg) => arg.startsWith("SANDBOX_GIT_SOCKET="));
+  }
+  assert.ok(socketEnvironment(resumed.calls));
+  assert.notEqual(socketEnvironment(resumed.calls), socketEnvironment(enabledRun.calls));
+  const disabled = cli("oauth · openai", "prepare", ["--no-git"]);
+  assert.equal(disabled.result.status, 0, disabled.result.stderr);
+  assert.equal(JSON.parse(readFileSync(recordPath, "utf8")).gitRepository, undefined);
+  const disabledRun = cli("oauth · openai", "run");
+  assert.equal(disabledRun.result.status, 0, disabledRun.result.stderr);
+  assert.ok(!disabledRun.calls.some((call) => call[0] === "exec" && call.includes("bridge")));
+});
+
+test("Git 代行役の起動失敗・切断・起動中のネットワーク変更でも VM を停止する", (t) => {
+  const { cli, name, recordPath } = createCliFixture(t);
+  const record = JSON.parse(readFileSync(recordPath, "utf8"));
+  writeFileSync(recordPath, JSON.stringify({ ...record, gitRepository: "keke-koike/hello" }));
+  for (const { options, error, launchesCodex } of [
+    {
+      options: { failBridge: true },
+      error: /Git delegation failed to start/,
+      launchesCodex: false,
+    },
+    {
+      options: { disconnectBridge: true },
+      error: /Git delegation (ended|disconnected)/,
+      launchesCodex: true,
+    },
+    {
+      options: { changeNetworkDuringBridge: true },
+      error: /Host network changed/,
+      launchesCodex: false,
+    },
+    {
+      options: { changeNetworkDuringInstall: true },
+      error: /Host network changed/,
+      launchesCodex: false,
+    },
+  ]) {
+    const { result, calls } = cli("oauth · openai", "run", ["--port", "3000"], options);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, error);
+    assert.equal(
+      calls.some((call) => call[0] === "run"),
+      launchesCodex,
+    );
+    assert.ok(calls.some((call) => call[1] === "unpublish"));
+    assert.deepEqual(calls.at(-1), ["stop", name]);
   }
 });

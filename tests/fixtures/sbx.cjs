@@ -43,7 +43,26 @@ if (command === "ls") {
   console.log("[]");
 } else if (command === "exec" && process.env.TEST_FAIL_GUEST) {
   process.exitCode = 1;
+} else if (command === "exec" && process.env.TEST_NETWORK_CHANGE_DURING_INSTALL) {
+  fs.writeFileSync(process.env.TEST_NETWORK_CHANGE_DURING_INSTALL, "changed");
+  setInterval(() => {}, 1000);
+} else if (command === "exec" && args.includes("bridge")) {
+  if (process.env.TEST_FAIL_BRIDGE) {
+    process.exitCode = 1;
+  } else if (process.env.TEST_NETWORK_CHANGE_DURING_BRIDGE) {
+    fs.writeFileSync(process.env.TEST_NETWORK_CHANGE_DURING_BRIDGE, "changed");
+    setInterval(() => {}, 1000);
+  } else {
+    console.log("ready");
+    if (process.env.TEST_DISCONNECT_BRIDGE) {
+      setTimeout(() => {}, 500);
+    } else {
+      setInterval(() => {}, 1000);
+    }
+  }
 } else if (command === "run" && process.env.TEST_NETWORK_CHANGE) {
   fs.writeFileSync(process.env.TEST_NETWORK_CHANGE, "changed");
+  setInterval(() => {}, 1000);
+} else if (command === "run" && process.env.TEST_DISCONNECT_BRIDGE) {
   setInterval(() => {}, 1000);
 }

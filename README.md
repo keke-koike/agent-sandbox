@@ -96,7 +96,16 @@ npm run lint
 
 ## 認証付き Git
 
-ダミーの Git サーバーで認証プロキシと操作制限を検証済み。実際の Git ホスティングでの認証付き運用は未対応。導入の条件と方式は [ADR 0004](docs/adr/0004-sbx-permissions-and-credentials.md) を参照する。
+ホストで利用できる GitHub の SSH 認証を利用して、専用プロファイルに登録したリポジトリへ push できる。Mac 側で `--git` を指定すると、既存の `origin` の push URL（HTTPS または SSH）から接続先を登録する。以後の起動では保存済みの接続先を使用する。
+
+```sh
+./sandbox.sh prepare /path/to/project --git
+./sandbox.sh run /path/to/project
+```
+
+VM 内ではコミット後、現在のブランチを `sandbox-git push` で送信する。未作成のブランチの作成と fast-forward 更新に対応し、強制更新・削除・タグ操作は受け付けない。worktree 内でも同じコマンドを使える。GitHub 側で設定したブランチ保護が適用される。ホストの SSH 鍵や SSH agent ソケットは VM に共有しない。Git bundle の上限は 64 MiB。認証付き clone/fetch はこの代行役の対象外。
+
+登録を解除するには `./sandbox.sh prepare /path/to/project --no-git` を実行する。接続先を変更する場合は解除後に `origin` を設定し直して再登録する。設計は [ADR 0005](docs/adr/0005-host-git-delegation.md) を参照する。
 
 ## 残る検証と制約
 

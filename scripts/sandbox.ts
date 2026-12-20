@@ -4,9 +4,9 @@ import type { ProfileOperation } from "./profile.ts";
 
 type Command = ProfileOperation["command"];
 const COMMAND_OPTIONS = {
-  prepare: "",
-  run: " [--port PORT]...",
-  resume: " [--port PORT]...",
+  prepare: " [--git|--no-git]",
+  run: " [--port PORT]... [--git|--no-git]",
+  resume: " [--port PORT]... [--git|--no-git]",
   status: "",
   stop: "",
   reset: " --yes",
@@ -50,6 +50,9 @@ function parseCommand(args: string[]): ProfileOperation | undefined {
     options: {
       help: { type: "boolean", short: "h" },
       ...(isSessionCommand ? { port: { type: "string", multiple: true } as const } : {}),
+      ...(isSessionCommand || command === "prepare"
+        ? { git: { type: "boolean" } as const, "no-git": { type: "boolean" } as const }
+        : {}),
       ...(command === "reset" ? { yes: { type: "boolean" } as const } : {}),
     },
   });
@@ -61,11 +64,19 @@ function parseCommand(args: string[]): ProfileOperation | undefined {
     throw new Error("Specify exactly one project path");
   }
   const path = positionals[0];
+  if (values.git && values["no-git"]) {
+    throw new Error("Specify only one of --git or --no-git");
+  }
+  const gitOption = values.git
+    ? { gitEnabled: true }
+    : values["no-git"]
+      ? { gitEnabled: false }
+      : {};
   if (command === "reset") {
     return { command, path, confirmed: values.yes === true };
   }
   if (!isSessionCommand) {
-    return { command, path };
+    return { command, path, ...gitOption };
   }
   const ports = ((values.port ?? []) as string[]).map((value) => {
     const port = Number(value);
@@ -74,7 +85,7 @@ function parseCommand(args: string[]): ProfileOperation | undefined {
     }
     return port;
   });
-  return { command, path, ports: [...new Set(ports)] };
+  return { command, path, ports: [...new Set(ports)], ...gitOption };
 }
 
 /**

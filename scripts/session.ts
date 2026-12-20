@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { isDeepStrictEqual } from "node:util";
+import { startGitDelegate } from "./git-delegate.ts";
 import { localNetworks } from "./network.ts";
 import {
   checkOpenAiCredentialsOnly,
@@ -16,7 +17,7 @@ import {
  */
 export async function startSession(
   name: string,
-  record: { id: string; networks: readonly string[] },
+  record: { id: string; networks: readonly string[]; gitRepository?: string },
   command: "run" | "resume",
   ports: number[],
 ): Promise<void> {
@@ -33,15 +34,33 @@ export async function startSession(
   }
   const publishedMappings: string[] = [];
   let child: ReturnType<typeof spawnSbx> | undefined;
+  let delegate: Awaited<ReturnType<typeof startGitDelegate>> | undefined;
+  const sessionAbort = new AbortController();
   let monitor: ReturnType<typeof setInterval> | undefined;
   let interrupted = false;
   const interrupt = () => {
     interrupted = true;
     child?.kill();
+    sessionAbort.abort();
   };
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", interrupt);
   try {
+    function checkNetwork() {
+      if (!isDeepStrictEqual(localNetworks(), record.networks)) {
+        throw new Error("Host network changed; stopping the sandbox");
+      }
+    }
+    // Git 代行役のために先に VM を起動する場合も、通信ポリシーの前提を監視する。
+    const networkChanged = new Promise<never>((_resolve, reject) => {
+      monitor = setInterval(() => {
+        try {
+          checkNetwork();
+        } catch (error) {
+          reject(error);
+        }
+      }, 1000);
+    });
     for (const port of ports) {
       // プレビュー先を Mac のループバックに限定し、作成に成功したものだけ解除対象にする。
       const mapping = `127.0.0.1:${port}:${port}/tcp4`;
@@ -49,6 +68,15 @@ export async function startSession(
       publishedMappings.push(mapping);
     }
     const args = ["run", "--name", name];
+    if (record.gitRepository) {
+      delegate = await Promise.race([
+        startGitDelegate(name, record.gitRepository, sessionAbort.signal),
+        networkChanged,
+      ]);
+      args.push(...delegate.runArgs);
+    }
+    sessionAbort.signal.throwIfAborted();
+    checkNetwork();
     if (command === "resume") {
       args.push("--", "resume");
     }
@@ -56,18 +84,11 @@ export async function startSession(
     const sessionExited = once(child, "exit");
     // 起動後に接続ネットワークが変わると検証済みの拒否ルールでは保証できなくなる。
     // Codex の終了とネットワーク監視のどちらかが先に完了した時点で後始末に移る。
-    const networkChanged = new Promise<never>((_resolve, reject) => {
-      monitor = setInterval(() => {
-        try {
-          if (!isDeepStrictEqual(localNetworks(), record.networks)) {
-            reject(new Error("Host network changed; stopping the sandbox"));
-          }
-        } catch (error) {
-          reject(error);
-        }
-      }, 1000);
-    });
-    const [status, signal] = await Promise.race([sessionExited, networkChanged]);
+    const [status, signal] = await Promise.race([
+      sessionExited,
+      networkChanged,
+      ...(delegate ? [delegate.failure] : []),
+    ]);
     if (interrupted) {
       throw new Error("Codex session interrupted");
     }
@@ -78,6 +99,7 @@ export async function startSession(
     // ポートの解除に失敗した場合にも VM を停止し、シグナルハンドラを必ず元に戻す。
     clearInterval(monitor);
     try {
+      sessionAbort.abort();
       if (child && child.exitCode === null && child.signalCode === null) {
         child.kill();
       }
@@ -88,8 +110,12 @@ export async function startSession(
       try {
         sbx(["stop", name]);
       } finally {
-        process.off("SIGINT", interrupt);
-        process.off("SIGTERM", interrupt);
+        try {
+          await delegate?.close();
+        } finally {
+          process.off("SIGINT", interrupt);
+          process.off("SIGTERM", interrupt);
+        }
       }
     }
   }

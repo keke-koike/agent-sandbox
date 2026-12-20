@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { REPOSITORY, profileName, resolvePath, validateProject } from "./project.ts";
+import { PROFILE_DIRECTORY, profileName, resolvePath, validateProject } from "./project.ts";
 import {
   checkOpenAiCredentialsOnly,
   checkSbx,
@@ -29,9 +29,9 @@ import {
 import type { SandboxDetails } from "./sbx.ts";
 import { localNetworks } from "./network.ts";
 import { startSession } from "./session.ts";
+import { originGitRepository } from "./git-repository.ts";
 import { verifyNetwork } from "./verify-network.ts";
 
-const PROFILE_DIRECTORY = join(REPOSITORY, ".profiles");
 const CODEX_KIT =
   "docker.io/sbx/codex@sha256:b9de8fb8388d7d8bbf13b46274d3e1df3819fe0d1037d9b53a4d7a2f5cf83cab";
 
@@ -41,10 +41,12 @@ type Profile = {
   project: string;
   networks: string[];
   policy: unknown;
+  gitRepository?: string;
 };
 type LockedOperation =
-  | { command: "run" | "resume"; path: string; ports: number[] }
-  | { command: "prepare" | "refresh-network" | "cache-clear"; path: string }
+  | { command: "run" | "resume"; path: string; ports: number[]; gitEnabled?: boolean }
+  | { command: "prepare"; path: string; gitEnabled?: boolean }
+  | { command: "refresh-network" | "cache-clear"; path: string }
   | { command: "reset"; path: string; confirmed: boolean };
 
 /** 専用プロファイルに対して実行できる操作と、操作ごとに必要な入力。 */
@@ -104,6 +106,21 @@ async function executeLockedOperation(
   }
 
   const { name: preparedName, record } = prepareProfile(project);
+  if ("gitEnabled" in operation && operation.gitEnabled !== undefined) {
+    if (operation.gitEnabled) {
+      const repository = originGitRepository(project);
+      if (record.gitRepository && record.gitRepository !== repository) {
+        throw new Error(
+          "Origin differs from the registered Git destination; disable Git delegation before re-registering",
+        );
+      }
+      record.gitRepository = repository;
+      console.log(`Git delegation registered for ${repository}`);
+    } else {
+      delete record.gitRepository;
+    }
+    saveProfile(preparedName, record);
+  }
   switch (operation.command) {
     case "prepare":
       sbx(["inspect", preparedName]);

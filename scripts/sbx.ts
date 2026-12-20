@@ -95,6 +95,14 @@ export function spawnSbx(args: string[], signal?: AbortSignal): ChildProcess {
   });
 }
 
+/** VM 内の Git クライアントとホストの代行役を標準入出力でつなぐ。 */
+export function spawnSbxPipe(args: string[]) {
+  return spawn("sbx", ["--no-input", ...args], {
+    env: sbxEnvironment,
+    stdio: "pipe",
+  });
+}
+
 /**
  * VM 内でシェルスクリプトを実行するための sbx 引数を組み立てる。
  */

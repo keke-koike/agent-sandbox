@@ -12,6 +12,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export const REPOSITORY = realpathSync.native(resolve(import.meta.dirname, ".."));
+export const PROFILE_DIRECTORY = join(REPOSITORY, ".profiles");
 
 /**
  * パスが指定ディレクトリ自身またはその配下にあるか判定する。兄弟ディレクトリとの前方一致は許容しない。
