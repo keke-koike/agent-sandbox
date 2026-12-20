@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 const fs = require("node:fs");
+const net = require("node:net");
+const state = JSON.parse(fs.readFileSync(process.env.TEST_STATE, "utf8"));
+const save = () => fs.writeFileSync(process.env.TEST_STATE, JSON.stringify(state));
 const args = process.argv.slice(3);
 const [command, action, key] = args;
 fs.appendFileSync(process.env.TEST_LOG, JSON.stringify(args) + "\n");
@@ -21,7 +24,7 @@ if (command === "ls") {
 } else if (command === "inspect") {
   console.log(
     JSON.stringify({
-      id: "fixture-id",
+      id: state.id,
       agent: "codex",
       host_mounts: [
         {
@@ -32,12 +35,12 @@ if (command === "ls") {
       ],
       runtime_mounts: [],
       mcp_mode: "static",
-      mcp_servers: [],
+      mcp_servers: state.loaded,
       kits: [
         "docker.io/sbx/codex@sha256:b9de8fb8388d7d8bbf13b46274d3e1df3819fe0d1037d9b53a4d7a2f5cf83cab",
       ],
       auth_mode: process.env.TEST_AUTH,
-      state: "stopped",
+      state: state.status,
     }),
   );
 } else if (command === "policy") {
@@ -46,15 +49,107 @@ if (command === "ls") {
   console.log(
     args.includes("--global") ? process.env.TEST_GLOBAL_SECRETS : process.env.TEST_SANDBOX_SECRETS,
   );
-} else if (command === "port" && action === "ls") {
-  console.log("[]");
+} else if (command === "mcp") {
+  if (action === "add") {
+    state.registry[key] = args[args.indexOf("--args") + 1];
+    save();
+    if (process.env.TEST_FAIL_MCP === "add") {
+      process.exitCode = 1;
+    }
+  } else if (action === "ls") {
+    console.log(Object.keys(state.registry).join("\n"));
+  } else if (action === "load") {
+    state.loaded.push(key);
+    save();
+    if (process.env.TEST_FAIL_MCP === "load") {
+      process.exitCode = 1;
+    }
+  } else if (action === "unload") {
+    if (process.env.TEST_FAIL_MCP === "unload") {
+      process.exitCode = 1;
+    } else {
+      state.loaded = state.loaded.filter((name) => name !== key);
+      save();
+    }
+  } else if (action === "rm") {
+    delete state.registry[args.at(-1)];
+    save();
+  }
+} else if (command === "port") {
+  if (action === "ls") {
+    console.log(JSON.stringify(state.ports));
+  } else {
+    const pieces = args[3].split("/")[0].split(":");
+    const port = Number(pieces.at(-1));
+    if (action === "publish") {
+      const mapping = {
+        host_ip: "127.0.0.1",
+        host_port: pieces.length === 3 ? Number(pieces[1]) : state.nextPort++,
+        sandbox_port: port,
+        protocol: "tcp4",
+      };
+      state.ports.push(mapping);
+      state.status = "running";
+      save();
+      console.log(JSON.stringify([{ action: "published", ...mapping }]));
+    } else if (action === "unpublish") {
+      if (Number(process.env.TEST_FAIL_UNPUBLISH) === port) {
+        process.exitCode = 1;
+      } else {
+        state.ports = state.ports.filter((mapping) => mapping.sandbox_port !== port);
+        save();
+      }
+    }
+  }
+} else if (command === "stop") {
+  state.status = "stopped";
+  save();
 } else if (command === "exec" && process.env.TEST_FAIL_GUEST) {
   process.exitCode = 1;
 } else if (command === "exec" && process.env.TEST_NETWORK_CHANGE_DURING_SETUP) {
   process.on("SIGTERM", () => {});
   fs.writeFileSync(process.env.TEST_NETWORK_CHANGE_DURING_SETUP, "changed");
   setTimeout(() => {}, 8000);
-} else if (command === "run" && process.env.TEST_NETWORK_CHANGE) {
-  fs.writeFileSync(process.env.TEST_NETWORK_CHANGE, "changed");
-  setInterval(() => {}, 1000);
+} else if (command === "run") {
+  state.status = "running";
+  save();
+  async function run() {
+    const ports = JSON.parse(process.env.TEST_PREVIEW_PORTS || "[]");
+    if (ports.length) {
+      const socketPath = state.registry[state.loaded[0]].split(",").at(-1);
+      for (const port of ports) {
+        const result = await new Promise((resolve, reject) => {
+          const socket = net.createConnection(socketPath);
+          let buffer = "";
+          socket.setEncoding("utf8");
+          socket.on("error", reject);
+          socket.on("connect", () => socket.write(JSON.stringify({ port }) + "\n"));
+          socket.on("data", (chunk) => {
+            buffer += chunk;
+          });
+          socket.on("end", () => resolve(JSON.parse(buffer)));
+        });
+        if (!result.url) {
+          throw new Error(String(result.error));
+        }
+        console.log(result.url);
+      }
+    }
+    if (process.env.TEST_REPLACE_VM) {
+      const current = JSON.parse(fs.readFileSync(process.env.TEST_STATE, "utf8"));
+      current.id = "replacement";
+      fs.writeFileSync(process.env.TEST_STATE, JSON.stringify(current));
+    }
+    if (process.env.TEST_NETWORK_CHANGE) {
+      fs.writeFileSync(process.env.TEST_NETWORK_CHANGE, "changed");
+      setInterval(() => {}, 1000);
+    }
+    if (process.env.TEST_FAIL_RUN) {
+      process.exitCode = 1;
+    }
+  }
+  run().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
 }
