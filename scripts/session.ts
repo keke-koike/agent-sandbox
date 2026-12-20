@@ -35,6 +35,7 @@ export async function startSession(
     throw new Error("Existing port mappings must be reviewed and removed before launch");
   }
   const publishedMappings: string[] = [];
+  const failures: unknown[] = [];
   let child: ReturnType<typeof spawnSbx> | undefined;
   const sessionAbort = new AbortController();
   let monitor: ReturnType<typeof setInterval> | undefined;
@@ -109,24 +110,41 @@ export async function startSession(
     if (status !== 0) {
       throw new Error(`Codex session exited with status ${signal ?? status}`);
     }
+  } catch (error) {
+    failures.push(error);
   } finally {
-    // ポートの解除に失敗した場合にも VM を停止し、シグナルハンドラを必ず元に戻す。
     clearInterval(monitor);
+    // 個別の後始末に失敗しても、残りの処理を順番に試行する。
+    const cleanup = [
+      () => sessionAbort.abort(),
+      () => {
+        if (child && child.exitCode === null && child.signalCode === null) {
+          child.kill();
+        }
+      },
+      ...publishedMappings.map((mapping) => () => sbx(["port", "unpublish", name, mapping])),
+      () => sbx(["stop", name]),
+    ];
     try {
-      sessionAbort.abort();
-      if (child && child.exitCode === null && child.signalCode === null) {
-        child.kill();
-      }
-      for (const mapping of publishedMappings) {
-        sbx(["port", "unpublish", name, mapping]);
+      for (const action of cleanup) {
+        try {
+          action();
+        } catch (error) {
+          failures.push(error);
+        }
       }
     } finally {
-      try {
-        sbx(["stop", name]);
-      } finally {
-        process.off("SIGINT", interrupt);
-        process.off("SIGTERM", interrupt);
-      }
+      process.off("SIGINT", interrupt);
+      process.off("SIGTERM", interrupt);
     }
+  }
+  if (failures.length === 1) {
+    throw failures[0];
+  }
+  if (failures.length > 1) {
+    throw new AggregateError(
+      failures,
+      `Sandbox session failed: ${failures.map(String).join("; ")}`,
+    );
   }
 }

@@ -72,6 +72,8 @@ syncBuiltinESMExports();
       changeNetwork?: boolean;
       unregistered?: boolean;
       failGuest?: boolean;
+      failRun?: boolean;
+      failUnpublish?: number;
       hostProxy?: string;
       changedMounts?: boolean;
       changedPolicy?: boolean;
@@ -98,6 +100,8 @@ syncBuiltinESMExports();
         TEST_LEGACY: options.legacy ? "1" : "",
         TEST_UNREGISTERED: options.unregistered ? "1" : "",
         TEST_FAIL_GUEST: options.failGuest ? "1" : "",
+        TEST_FAIL_RUN: options.failRun ? "1" : "",
+        TEST_FAIL_UNPUBLISH: String(options.failUnpublish ?? ""),
         TEST_HOST_PROXY: options.hostProxy ?? "direct",
         TEST_CHANGED_MOUNTS: options.changedMounts ? "1" : "",
         TEST_CHANGED_POLICY: options.changedPolicy ? "1" : "",
@@ -150,6 +154,29 @@ test("OAuth 未設定時の起動を拒否し、セッション終了時やネ�
   assert.match(changed.result.stderr, /Host network changed/);
   assert.ok(changed.calls.some((call) => call[0] === "port" && call[1] === "unpublish"));
   assert.deepEqual(changed.calls.at(-1), ["stop", name]);
+});
+
+test("ポート解除に失敗しても残りの公開を解除し、VM を停止して全ての失敗を報告する", (t) => {
+  const { cli, name } = createCliFixture(t);
+  for (const failRun of [false, true]) {
+    const { result, calls } = cli("oauth · openai", "run", ["--port", "3000", "--port", "5173"], {
+      failRun,
+      failUnpublish: 3000,
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /port unpublish/);
+    if (failRun) {
+      assert.match(result.stderr, /Codex session exited with status 1/);
+    }
+    assert.deepEqual(
+      calls.filter((call) => call[0] === "port" && call[1] === "unpublish"),
+      [
+        ["port", "unpublish", name, "127.0.0.1:3000:3000/tcp4"],
+        ["port", "unpublish", name, "127.0.0.1:5173:5173/tcp4"],
+      ],
+    );
+    assert.deepEqual(calls.at(-1), ["stop", name]);
+  }
 });
 
 test("共通 VM に限定した GitHub 認証を利用して起動・再開できる", (t) => {

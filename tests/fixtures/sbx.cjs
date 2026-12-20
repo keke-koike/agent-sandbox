@@ -48,6 +48,15 @@ if (command === "ls") {
   );
 } else if (command === "port" && action === "ls") {
   console.log("[]");
+} else if (
+  command === "port" &&
+  action === "unpublish" &&
+  process.env.TEST_FAIL_UNPUBLISH &&
+  args[3] === `127.0.0.1:${process.env.TEST_FAIL_UNPUBLISH}:${process.env.TEST_FAIL_UNPUBLISH}/tcp4`
+) {
+  process.exitCode = 1;
+} else if (command === "run" && process.env.TEST_FAIL_RUN) {
+  process.exitCode = 1;
 } else if (command === "exec" && process.env.TEST_FAIL_GUEST) {
   process.exitCode = 1;
 } else if (command === "exec" && process.env.TEST_NETWORK_CHANGE_DURING_SETUP) {
