@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { decodePushRequest } from "./git-protocol.ts";
+import { decodePushRequest, repositoryFromPushUrls, validateRepository } from "./git-protocol.ts";
 
 /** ホストで確定した接続先と共有範囲外の作業領域。 */
 export type GitPushTarget = { remote: string; storage: string };
@@ -11,16 +11,6 @@ export type GitPushTarget = { remote: string; storage: string };
 /** ホストが指定した GitHub リポジトリ名を、固定の SSH 接続先に変換する。 */
 export function githubRemote(repository: string): string {
   return `git@github.com:${validateRepository(repository)}.git`;
-}
-
-function validateRepository(repository: string): string {
-  if (
-    !/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/.test(repository) ||
-    /\/\.{1,2}$/.test(repository)
-  ) {
-    throw new Error("Specify a GitHub repository as OWNER/REPO");
-  }
-  return repository;
 }
 
 function gitEnvironment(): NodeJS.ProcessEnv {
@@ -63,13 +53,7 @@ export function originGitRepository(project: string): string {
   }
   const pushUrls = config("remote.origin.pushurl");
   const urls = pushUrls.length ? pushUrls : config("remote.origin.url");
-  const match =
-    urls.length === 1 &&
-    /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)(.+)$/.exec(urls[0]);
-  if (!match) {
-    throw new Error("Origin must have exactly one GitHub push URL");
-  }
-  return validateRepository(match[1].replace(/\.git$/, ""));
+  return repositoryFromPushUrls(urls);
 }
 
 /** ゲストのリクエストからはブランチ名と Git bundle だけを受け取る。 */

@@ -17,7 +17,7 @@ import {
  */
 export async function startSession(
   name: string,
-  record: { id: string; networks: readonly string[]; gitRepository?: string },
+  record: { id: string; networks: readonly string[]; gitRepositories: readonly string[] },
   command: "run" | "resume",
   ports: number[],
 ): Promise<void> {
@@ -68,9 +68,9 @@ export async function startSession(
       publishedMappings.push(mapping);
     }
     const args = ["run", "--name", name];
-    if (record.gitRepository) {
+    if (record.gitRepositories.length) {
       delegate = await Promise.race([
-        startGitDelegate(name, record.gitRepository, sessionAbort.signal),
+        startGitDelegate(name, record.gitRepositories, sessionAbort.signal),
         networkChanged,
       ]);
       args.push(...delegate.runArgs);

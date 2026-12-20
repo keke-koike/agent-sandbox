@@ -7,12 +7,17 @@ import { PROFILE_DIRECTORY } from "./project.ts";
 import { guestCommandArgs, spawnSbx, spawnSbxPipe } from "./sbx.ts";
 import { githubRemote, pushGitBundle } from "./git-repository.ts";
 import type { GitPushTarget } from "./git-repository.ts";
-import { GIT_SOCKET_ENV, GIT_DELEGATE_READY, readGitMessages } from "./git-protocol.ts";
+import {
+  GIT_SOCKET_ENV,
+  GIT_DELEGATE_READY,
+  readGitMessages,
+  validateRepository,
+} from "./git-protocol.ts";
 import type { GitPushResponse } from "./git-protocol.ts";
 
 /** VM の接続を通じて一件ずつ push を受け付け、認証情報を含まない結果を返す。 */
 export async function serveGitRequests(
-  target: GitPushTarget,
+  targets: ReadonlyMap<string, GitPushTarget>,
   child: ChildProcessWithoutNullStreams,
   signal: AbortSignal,
 ): Promise<{ done: Promise<void> }> {
@@ -42,7 +47,12 @@ export async function serveGitRequests(
         }
         let response: GitPushResponse;
         try {
-          await pushGitBundle(target, JSON.parse(line), signal);
+          const request = JSON.parse(line);
+          const target = targets.get(validateRepository(request.repository));
+          if (!target) {
+            throw new Error("Git repository is not allowed");
+          }
+          await pushGitBundle(target, request, signal);
           response = { ok: true };
         } catch {
           response = { ok: false, message: "Git push rejected or failed" };
@@ -68,10 +78,15 @@ export async function serveGitRequests(
 /** 専用プロファイルのセッションに紐づく Git 代行役を開始する。 */
 export async function startGitDelegate(
   name: string,
-  repository: string,
+  repositories: readonly string[],
   sessionSignal: AbortSignal,
 ) {
-  const target = { remote: githubRemote(repository), storage: PROFILE_DIRECTORY };
+  const targets = new Map(
+    repositories.map((repository) => [
+      validateRepository(repository),
+      { remote: githubRemote(repository), storage: PROFILE_DIRECTORY },
+    ]),
+  );
   const socket = `/tmp/sandbox-git-${randomUUID()}.sock`;
   sessionSignal.throwIfAborted();
   const installSignal = AbortSignal.any([sessionSignal, AbortSignal.timeout(60_000)]);
@@ -121,7 +136,7 @@ export async function startGitDelegate(
   signal.addEventListener("abort", cleanup, { once: true });
   const startupTimeout = setTimeout(() => controller.abort(), 15_000);
   try {
-    const { done } = await serveGitRequests(target, bridge, signal);
+    const { done } = await serveGitRequests(targets, bridge, signal);
     const failure = done.then(() => {
       throw new Error("Git delegation ended");
     });

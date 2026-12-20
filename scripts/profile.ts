@@ -130,7 +130,12 @@ async function executeLockedOperation(
       return;
     case "run":
     case "resume":
-      await startSession(preparedName, record, operation.command, operation.ports);
+      await startSession(
+        preparedName,
+        { ...record, gitRepositories: record.gitRepository ? [record.gitRepository] : [] },
+        operation.command,
+        operation.ports,
+      );
       return;
   }
 }

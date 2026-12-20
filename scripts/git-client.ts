@@ -11,6 +11,7 @@ import {
   GIT_SOCKET_ENV,
   MAX_BUNDLE_BYTES,
   encodePushRequest,
+  repositoryFromPushUrls,
   readGitMessages,
 } from "./git-protocol.ts";
 import type { GitPushResponse } from "./git-protocol.ts";
@@ -82,6 +83,26 @@ async function push(): Promise<void> {
   }
   const directory = mkdtempSync(join(tmpdir(), "sandbox-git-"));
   try {
+    function originUrls(key: string): string[] {
+      try {
+        return execFileSync(
+          "git",
+          ["config", "--local", "--no-includes", "--null", "--get-all", key],
+          { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+        )
+          .split("\0")
+          .slice(0, -1);
+      } catch (error) {
+        if ((error as { status?: number }).status === 1) {
+          return [];
+        }
+        throw error;
+      }
+    }
+    const pushUrls = originUrls("remote.origin.pushurl");
+    const repository = repositoryFromPushUrls(
+      pushUrls.length ? pushUrls : originUrls("remote.origin.url"),
+    );
     const ref = new TextDecoder("utf-8", { fatal: true })
       .decode(execFileSync("git", ["symbolic-ref", "HEAD"]))
       .replace(/\n$/, "");
@@ -94,7 +115,10 @@ async function push(): Promise<void> {
     if (statSync(bundle).size > MAX_BUNDLE_BYTES) {
       throw new Error(`Git bundle exceeds ${MAX_BUNDLE_BYTES / 1024 / 1024} MiB`);
     }
-    const response = await requestPush(socketPath, encodePushRequest(branch, readFileSync(bundle)));
+    const response = await requestPush(
+      socketPath,
+      encodePushRequest(repository, branch, readFileSync(bundle)),
+    );
     if (!response.ok) {
       throw new Error(response.message);
     }

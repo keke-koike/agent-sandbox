@@ -45,7 +45,7 @@ test("Git 代行役は同一リポジトリの新規ブランチと fast-forward
     const ref = `refs/heads/${branch}`;
     git(source, "update-ref", ref, "HEAD");
     git(source, "bundle", "create", bundle, ref);
-    return { branch, bundle: readFileSync(bundle).toString("base64") };
+    return { repository: "example/one", branch, bundle: readFileSync(bundle).toString("base64") };
   }
   const initial = git(source, "rev-parse", "HEAD");
   await pushGitBundle(target, request("main"));
@@ -61,7 +61,9 @@ test("Git 代行役は同一リポジトリの新規ブランチと fast-forward
   await assert.rejects(pushGitBundle(target, { ...request("main"), branch: "" }));
   await assert.rejects(pushGitBundle(target, { ...request("main"), branch: "main:refs/tags/tag" }));
   await assert.rejects(pushGitBundle(target, { ...request("main"), branch: "unexpected" }));
-  await assert.rejects(pushGitBundle(target, { branch: "main", bundle: "invalid base64!" }));
+  await assert.rejects(
+    pushGitBundle(target, { repository: "example/one", branch: "main", bundle: "invalid base64!" }),
+  );
   git(source, "reset", "--hard", initial);
   await assert.rejects(pushGitBundle(target, request("work/feature")));
   assert.equal(git(remote, "rev-parse", "refs/heads/work/feature"), next);
@@ -82,6 +84,7 @@ test("linked worktree の push が成功し、プロジェクト側の pre-push 
   chmodSync(join(installDirectory, "git-client.ts"), 0o755);
   const client = join(directory, "sandbox-git");
   symlinkSync(join(installDirectory, "git-client.ts"), client);
+  git(source, "remote", "add", "origin", "https://github.com/example/one.git");
   git(source, "worktree", "add", "-b", "worktree/feature", worktree);
   const hooks = join(source, "hooks");
   const marker = join(directory, "hook-executed");
@@ -94,7 +97,7 @@ test("linked worktree の push が成功し、プロジェクト側の pre-push 
     abort.abort();
     bridge.kill();
   });
-  const { done } = await serveGitRequests(target, bridge, abort.signal);
+  const { done } = await serveGitRequests(new Map([["example/one", target]]), bridge, abort.signal);
   done.catch(() => {});
   try {
     for (const branch of ["worktree/feature", "worktree/another\u00a0"]) {
@@ -128,13 +131,81 @@ test("代行役の中断はゲストプロセスが終了するまで待たず�
     { stdio: "pipe" },
   );
   t.after(() => bridge.kill("SIGKILL"));
-  const { done } = await serveGitRequests(
-    { remote: "unused", storage: "unused" },
-    bridge,
-    abort.signal,
-  );
+  const { done } = await serveGitRequests(new Map(), bridge, abort.signal);
   abort.abort();
   await done;
+});
+
+test("Git 代行役は許可リポジトリへ振り分け、許可外の送信先を拒否する", async (t) => {
+  const { directory, source, remote, target } = gitFixture(t);
+  const second = join(directory, "second.git");
+  git(directory, "init", "--template=", "--bare", second);
+  const bundlePath = join(directory, "request.bundle");
+  git(source, "bundle", "create", bundlePath, "refs/heads/main");
+  const bundle = readFileSync(bundlePath).toString("base64");
+  const socket = join(directory, "s");
+  const client = join(import.meta.dirname, "../scripts/git-client.ts");
+  const child = spawn(process.execPath, [client, "bridge", socket], { stdio: "pipe" });
+  const abort = new AbortController();
+  t.after(() => {
+    abort.abort();
+    child.kill();
+  });
+  const { done } = await serveGitRequests(
+    new Map([
+      ["example/one", target],
+      ["example/two", { ...target, remote: second }],
+    ]),
+    child,
+    abort.signal,
+  );
+  done.catch(() => {});
+  try {
+    for (const [repository, destination] of [
+      ["example/one", remote],
+      ["example/two", second],
+    ]) {
+      git(source, "config", "remote.origin.url", `https://github.com/${repository}.git`);
+      if (repository === "example/two") {
+        git(source, "config", "remote.origin.pushurl", "git@github.com:example/two.git");
+      }
+      await promisify(execFile)(process.execPath, [client, "push"], {
+        cwd: source,
+        env: { ...gitEnv, [GIT_SOCKET_ENV]: socket },
+        timeout: 10_000,
+      });
+      assert.equal(
+        git(destination, "rev-parse", "refs/heads/main"),
+        git(source, "rev-parse", "HEAD"),
+      );
+    }
+    git(source, "config", "--add", "remote.origin.pushurl", "git@github.com:example/one.git");
+    await assert.rejects(
+      promisify(execFile)(process.execPath, [client, "push"], {
+        cwd: source,
+        env: { ...gitEnv, [GIT_SOCKET_ENV]: socket },
+        timeout: 10_000,
+      }),
+      /Origin must have exactly one GitHub push URL/,
+    );
+    const { createConnection } = await import("node:net");
+    for (const request of [
+      { repository: "example/unknown", branch: "main", bundle },
+      { repository: "https://github.com/example/one", branch: "main", bundle },
+      { repository: "example/one", branch: "main", bundle, remote: second },
+      { repository: "example/one", branch: "main", bundle, force: true },
+    ]) {
+      const connection = createConnection(socket);
+      connection.write(`${JSON.stringify(request)}\n`);
+      for await (const reply of readGitMessages(connection)) {
+        assert.equal(JSON.parse(reply).ok, false);
+      }
+    }
+  } finally {
+    abort.abort();
+    child.kill();
+    await done;
+  }
 });
 
 test("通信のチャンク境界にかかわらずメッセージを復元し、上限を超える入力を拒否する", async () => {
@@ -172,7 +243,7 @@ test("push の中断で Git が起動した送信先プロセスも停止する"
   const controller = new AbortController();
   const push = pushGitBundle(
     target,
-    { branch: "main", bundle: readFileSync(bundle).toString("base64") },
+    { repository: "example/one", branch: "main", bundle: readFileSync(bundle).toString("base64") },
     controller.signal,
   );
   push.catch(() => {});
