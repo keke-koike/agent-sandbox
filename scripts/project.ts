@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
   existsSync,
   lstatSync,
@@ -99,6 +100,38 @@ function referencePath(directory: string, path: string, relocating = false): str
   return isAbsolute(path) ? path : `${directory}/${path}`;
 }
 
+/** Git のローカル設定を include 展開なしで読み、作業ツリーの参照先を検査する。 */
+function checkWorktreeConfig(
+  file: string,
+  gitDirectory: string,
+  workspace: string,
+  relocating: boolean,
+): void {
+  if (!existsSync(file)) {
+    return;
+  }
+  const config = requireInside(file, workspace);
+  let values: string;
+  try {
+    values = execFileSync(
+      "/usr/bin/git",
+      ["config", "--file", config, "--no-includes", "--null", "--get-all", "core.worktree"],
+      {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+  } catch (error) {
+    if ((error as { status?: number }).status === 1) {
+      return;
+    }
+    throw new Error(`Cannot inspect Git worktree configuration: ${file}`);
+  }
+  for (const value of values.split("\0").slice(0, -1)) {
+    requireInside(referencePath(gitDirectory, value, relocating), workspace);
+  }
+}
+
 /**
  * Git の管理ディレクトリ、共通ディレクトリ、オブジェクトデータベースの参照先が共有範囲内か検査する。
  */
@@ -117,6 +150,8 @@ function checkGitDirectory(directory: string, workspace: string, relocating: boo
       throw new Error(`Missing Git common directory: ${commonDirectory}`);
     }
   }
+  checkWorktreeConfig(join(commonDirectory, "config"), gitDirectory, workspace, relocating);
+  checkWorktreeConfig(join(gitDirectory, "config.worktree"), gitDirectory, workspace, relocating);
   // linked worktree の管理ディレクトリには作業ツリーへの逆参照がある。
   const backReference = join(gitDirectory, "gitdir");
   if (existsSync(backReference)) {

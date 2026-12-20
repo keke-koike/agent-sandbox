@@ -242,7 +242,8 @@ function changeGitRepositories(command: "git-allow" | "git-revoke", input: strin
 }
 
 function printGitRepositories(): void {
-  for (const repository of loadGitRepositories()) {
+  const repositories = loadGitRepositories();
+  for (const repository of repositories) {
     console.log(`Allowed: ${repository}`);
   }
   for (const file of readdirSync(PROFILE_DIRECTORY)) {
@@ -251,7 +252,10 @@ function printGitRepositories(): void {
     }
     const legacy = JSON.parse(readFileSync(join(PROFILE_DIRECTORY, file), "utf8"));
     if (legacy.gitRepository) {
-      console.log(`Legacy (not allowed): ${validateRepository(legacy.gitRepository)}`);
+      const repository = validateRepository(legacy.gitRepository);
+      if (!repositories.includes(repository)) {
+        console.log(`Legacy (not allowed): ${repository}`);
+      }
     }
   }
 }
@@ -271,6 +275,9 @@ function stopLegacyProfiles(): void {
     const details = inspectSandboxWithIdentity(name, id);
     if (details.state !== "stopped") {
       sbx(["stop", name]);
+      if (inspectSandboxWithIdentity(name, id).state !== "stopped") {
+        throw new Error(`Legacy sandbox is still running: ${name}`);
+      }
     }
   }
 }

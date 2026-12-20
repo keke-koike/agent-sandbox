@@ -79,7 +79,7 @@ syncBuiltinESMExports();
       disconnectBridge?: boolean;
       changeNetworkDuringBridge?: boolean;
       changeNetworkDuringInstall?: boolean;
-      legacy?: "running" | "mismatch" | "stop-failure";
+      legacy?: "running" | "mismatch" | "stop-failure" | "stop-noop";
     } = {},
   ) {
     writeFileSync(log, "");
@@ -332,6 +332,11 @@ test("Git 許可先は独立して登録・表示・解除され、旧許可先�
   }
   assert.deepEqual(JSON.parse(readFileSync(listPath, "utf8")), ["owner/one", "owner/two"]);
   assert.match(cli("oauth · openai", "git-list").result.stdout, /owner\/one/);
+  assert.equal(cli("oauth · openai", "git-allow", ["old/repo"]).result.status, 0);
+  const registeredLegacy = cli("oauth · openai", "git-list").result.stdout;
+  assert.match(registeredLegacy, /Allowed: old\/repo/);
+  assert.doesNotMatch(registeredLegacy, /Legacy \(not allowed\): old\/repo/);
+  assert.equal(cli("oauth · openai", "git-revoke", ["old/repo"]).result.status, 0);
   for (const command of ["run", "resume"]) {
     const enabled = cli("oauth · openai", command);
     assert.equal(enabled.result.status, 0, enabled.result.stderr);
@@ -417,7 +422,7 @@ test("旧 VM を停止してから projects を workspace に移行し、旧登�
     legacyRecord,
     JSON.stringify({ id: "legacy-id", project: oldPath, gitRepository: "old/repo" }),
   );
-  for (const legacy of ["mismatch", "stop-failure"] as const) {
+  for (const legacy of ["mismatch", "stop-failure", "stop-noop"] as const) {
     const { result, calls } = cli("oauth · openai", "prepare", [], { legacy, unregistered: true });
     assert.equal(result.status, 1);
     assert.equal(readFileSync(join(oldPath, "file"), "utf8"), "keep");
@@ -459,6 +464,11 @@ test("既存の移行先とパス参照を保護し、移行済み workspace を
   assert.equal(prepare().result.status, 1);
   assert.equal(existsSync(join(oldPath, ".git")), true);
   rmSync(join(oldPath, ".git"));
+  mkdirSync(join(oldPath, ".git"));
+  writeFileSync(join(oldPath, ".git", "config"), `[core]\n\tworktree = ${oldPath}\n`);
+  assert.equal(prepare().result.status, 1);
+  assert.equal(existsSync(join(oldPath, ".git", "config")), true);
+  rmSync(join(oldPath, ".git", "config"));
   symlinkSync("file", join(oldPath, "relative"));
   const migrated = prepare();
   assert.equal(migrated.result.status, 0, migrated.result.stderr);

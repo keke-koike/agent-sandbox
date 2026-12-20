@@ -42,7 +42,12 @@ if (command === "ls") {
         "docker.io/sbx/codex@sha256:b9de8fb8388d7d8bbf13b46274d3e1df3819fe0d1037d9b53a4d7a2f5cf83cab",
       ],
       auth_mode: process.env.TEST_AUTH,
-      state: action === "agent-" + "a".repeat(32) ? "running" : "stopped",
+      state:
+        action === "agent-" + "a".repeat(32) &&
+        (process.env.TEST_LEGACY === "stop-noop" ||
+          !fs.readFileSync(process.env.TEST_LOG, "utf8").includes(JSON.stringify(["stop", action])))
+          ? "running"
+          : "stopped",
     }),
   );
 } else if (
