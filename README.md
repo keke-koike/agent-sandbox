@@ -1,156 +1,123 @@
 # エージェント隔離環境
 
-Apple Silicon Mac 上で Docker Sandboxes (`sbx`) を使い、単一の共通 VM で Codex CLI を動かす。リポジトリ直下の `workspace/` を Mac と VM で共有する。
+Apple Silicon Mac 上で Docker Sandboxes (`sbx`) を使用する。`sbxenv.yaml` に定義された共通 VM `agent-workspace` で Codex を動かし、`workspace/` のプロジェクトを Mac と VM の両方から編集する。
 
-## 準備
+## 初期設定
 
-起動・管理にはリポジトリ直下の `sandbox.sh` を使う。検証済みの sbx は v0.57.0。ホストには Node.js 24 以降が必要。リポジトリ直下で依存関係をインストールする。
-
-```sh
-npm ci
-```
-
-最初に Docker と ChatGPT にログインする。
+[Docker Sandboxes CLI](https://docs.docker.com/sandboxes-cli/) をインストールする。検証済みのバージョンは v0.57.0。ホストで次を実行する。
 
 ```sh
 sbx login
 sbx secret set openai --oauth
 ```
 
-現在の全体ポリシーを確認する。
+最初に [ローカル通信ポリシー](https://docs.docker.com/ai-governance/local/) を確認する。
 
 ```sh
 sbx policy ls --type network
 ```
 
-sbx の全体ポリシーが未初期化の場合だけ、初回に拒否優先で初期化する。このリポジトリは `deny-all` を基準に実機検証している。既存のポリシーがある場合は初期化を省略する。
+新規設定には Docker が推奨する `balanced` が適している。既存の設定が未初期化の場合に `sbx policy init balanced` で初期化できる。ポリシーは同じホスト上の他の sandbox にも適用されるため、既存の設定を変更する場合は影響を確認する。
+
+GitHub の HTTPS 認証を使用する場合は、ホストの SSH agent 転送を無効にする設定も利用できる。
 
 ```sh
-sbx policy init deny-all
+sbx settings get ssh.agentForwardingEnabled
+sbx settings set ssh.agentForwardingEnabled false
 ```
 
-上流プロキシの設定を確認し、`direct` 以外の場合は既存環境への影響を確認して変更する。
+この設定もホスト全体に適用される。sbx のグローバル認証情報と MCP 登録には意図したものだけを登録する。
+
+## 起動
+
+リポジトリ直下から、環境ファイルのプランを確認して起動する。
 
 ```sh
-sbx settings get proxy.sandbox
-sbx settings set proxy.sandbox direct
+sbx env plan ./sbxenv.yaml
+sbx env run ./sbxenv.yaml
 ```
 
-準備・起動・通信再検証では `proxy.sandbox` が `direct`、`secret.allowPlaintextHTTP` が `none` であることを確認する。SSH agent 転送が無効と明示されておらず固定ソケットが設定されている場合や、OpenAI 以外の共通認証情報がある場合は、設定を見直す。GitHub の認証情報は共通 VM に限定して登録する。
-
-OAuth の値は sbx のホスト側ストアで管理する。
-
-## 作業環境を準備する
-
-```sh
-./sandbox.sh prepare
-```
-
-固定名 `agent-workspace` の VM を準備する。初回は `workspace/` を作成し、開発ツールを VM 内に配置する。既存 VM の場合は識別子、共有範囲、通信設定を照合する。VM の登録情報は `.profiles/` に保存し、準備完了時は VM を停止する。
-
-扱うプロジェクトは `workspace/` の下に置く。Mac と VM の両方から同じファイルを参照・編集できる。例えば Mac 側で `cd workspace/my-project && lazygit` を実行して差分を確認できる。
+初回は共通 VM と公式 Codex kit が用意され、Codex が起動する。次回以降は同じ VM を再利用する。`sbx env run` の承認画面で workspace と kit を確認する。
 
 ```text
 agent-sandbox/
-├── scripts/
-├── tests/
-├── workspace/
-│   ├── project-a/
-│   └── project-b/
-├── .profiles/
-└── sandbox.sh
+├── sbxenv.yaml
+└── workspace/
+    ├── project-a/
+    └── project-b/
 ```
 
-エージェントは workspace 内の全プロジェクトにアクセスできる。プロジェクト間の分離は行わない。共有範囲外のホストファイル、ホスト・LAN への通信、認証情報を保護するための検査は引き継いでいる。Mac 側で共有領域のコードや Git hooks などを実行する場合はホストの権限で実行される。
+workspace 内の全プロジェクトをエージェントが編集できる。環境ファイルは共有範囲の外側に置く。ホストで workspace 内のコードや Git hooks を実行する際には、通常のホスト権限が適用される。
 
-### 以前の構成からの移行
-
-旧 `projects/` から `workspace/` への移行は完了済み。旧 VM と管理情報、そこに保存された会話やキャッシュは保管している。管理コマンドは共通 VM と `workspace/` だけを対象とする。旧構成の別のプロジェクトを利用する場合は自分で `workspace/` に移動する。
-
-## 起動・再開と管理
+## 再開と管理
 
 ```sh
-./sandbox.sh run --port 3000
-./sandbox.sh resume --port 3000
-./sandbox.sh status
-./sandbox.sh stop
+sbx env run ./sbxenv.yaml -- resume
+sbx env create ./sbxenv.yaml
+sbx inspect agent-workspace
+sbx stop agent-workspace
 ```
 
-`run` と `resume` は VM の準備も行い、起動前に OAuth、追加認証情報、既存のポート公開設定を確認する。`run` は workspace ルートから新しい Codex 会話を開始し、`resume` は共通 VM に保存された会話を選ぶ。対象のプロジェクトは VM 内で選択する。
+`create` は Codex を起動せずに環境を用意する。会話と開発データは共通 VM の中に保存される。`sbx env exec ./sbxenv.yaml -- <command>` でゲスト内コマンドも実行できる。
 
-`--port` はプレビューが必要な場合に指定する。複数ポートは繰り返し指定できる。公開先は Mac の `127.0.0.1` に限定される。セッション終了や中断時には作成したポート公開を解除し、VM を停止する。
-
-`status` と `stop` は起動中のセッションに対して別のターミナルから実行できる。外部から停止した場合、起動元のセッションコマンドは非ゼロで終了することがある。
-
-起動中にホストの接続ネットワークが変わるとセッションを停止する。再開前に以下のコマンドで使い捨て VM による通信検証を実施し、拒否ルールを追加する。以前の拒否ルールは保持する。
+プレビューが必要な場合は、例えばポート 3000 を Mac のループバックに公開する。
 
 ```sh
-./sandbox.sh refresh-network
+sbx port publish agent-workspace 127.0.0.1:3000:3000/tcp4
+sbx port unpublish agent-workspace 127.0.0.1:3000:3000/tcp4
 ```
 
-キャッシュの削除は npm と pip を対象とする。リセットでは共通 VM と登録情報を削除し、workspace のファイルを保持する。VM に限定して登録した GitHub 認証は再登録する。リセットには明示的な `--yes` が必要。
+固定ポートを毎回利用する場合は、環境ファイルの `ports` に宣言する。宣言したポート設定は VM の新規作成時に反映される。
+
+VM を削除するときは対象と削除プランを確認する。`workspace/` のホスト上のファイルは保持されるが、VM 内の会話、キャッシュ、VM 専用の認証情報は削除対象となる。
 
 ```sh
-./sandbox.sh cache-clear
-./sandbox.sh reset --yes
+sbx stop agent-workspace
+sbx env rm ./sbxenv.yaml
 ```
 
 ## 開発ツール
 
-公式 Codex kit に Node.js・npm・TypeScript・Python・Git を用意する。ツールの追加と版の指定は [install_dev_tools.sh](scripts/install_dev_tools.sh)、kit の指定は [profile.ts](scripts/profile.ts) を参照する。プロジェクトが指定する版や lockfile を優先する。
+[環境ファイル](https://docs.docker.com/sandboxes-cli/configuration/environment-files/) は固定した公式 Codex kit と CPU・メモリを宣言する。標準の Python、Git、GitHub CLI、Docker をそのまま使用する。Node.js、npm、TypeScript などは、必要なプロジェクトで指定された版を用意する。追加のサービスが必要であれば標準の `sbx policy allow network --sandbox agent-workspace <destination>` で許可する。
+
+## 認証付き Git
+
+GitHub で対象リポジトリを選択した [Fine-grained PAT](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) を作成し、必要な Contents と Pull requests 権限を設定する。共通 VM に限定してトークンを対話入力で登録する。
+
+```sh
+sbx env create ./sbxenv.yaml
+sbx secret set github --sandbox agent-workspace
+sbx env exec ./sbxenv.yaml -- gh auth setup-git --hostname github.com
+```
+
+認証値は sbx のホスト側ストアで管理する。GitHub の SSH URL を使用するリポジトリでは、必要に応じてゲスト内の Git 設定で HTTPS に変換する。
+
+```sh
+sbx env exec ./sbxenv.yaml -- git config --global --replace-all --fixed-value url.https://github.com/.insteadOf git@github.com: git@github.com:
+sbx env exec ./sbxenv.yaml -- git config --global --replace-all --fixed-value url.https://github.com/.insteadOf ssh://git@github.com/ ssh://git@github.com/
+```
+
+以後は Codex セッションの対象プロジェクトで通常の `git push` や `gh pr create` を使用する。書き込み権限とブランチ保護は GitHub 側で管理する。
+
+## 既存 VM からの移行
+
+従来の `agent-workspace` を保持してそのまま利用できる場合は、環境ファイルのプランで構成が一致することを確認し、対話的に `sbx env run ./sbxenv.yaml` で採用する。採用時は既存のデータ、開発ツール、認証、通信ルールが保持される。
+
+過去の独自構成で追加した外向き通信の全許可ルールが不要になった場合は、`sbx policy ls agent-workspace --type network --wide` で確認し、そのルールだけを標準 CLI から削除できる。
+
+```sh
+sbx policy rm network --sandbox agent-workspace --resource '**'
+```
+
+採用できない場合は、`--name` で別名を指定して新規作成できる。以後の各 `sbx env` 操作でも同じ名前を指定する。旧 VM は意図したタイミングで管理する。
 
 ## 検証
 
 ```sh
-npm test
-npm run typecheck
-npm run lint
+sbx env plan ./sbxenv.yaml
 ```
 
-コードの整形は `npm run format` で実行する。
-
-2026-12-19 に旧専用プロファイル構成を sbx v0.57.0 で実機検証した。詳細な検証記録は Git 履歴の `54fc3d1:.scratch/sbx-agent-sandbox/verification.md` を参照できる。
-
-2026-12-20 に共通 VM への移行、Codex の起動・会話再開、ホストとのファイル同期、localhost プレビューとその解除、ホスト及び別 VM への通信制限を sbx v0.57.0 で実機検証した。
-
-## 認証付き Git
-
-sbx の GitHub 認証を使う。GitHub で対象リポジトリを選択した [Fine-grained PAT](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) を作成し、Contents と Pull requests を Read and write に設定する。必要なリポジトリにのみアクセスを許可する。
-
-Mac 側で共通 VM を準備し、発行したトークンを対話入力で登録する。
-
-```sh
-./sandbox.sh prepare
-sbx secret set github --sandbox agent-workspace
-./sandbox.sh run
-```
-
-認証情報は sbx がホスト側で保管し、GitHub 向けの HTTPS 通信に付与する。GitHub 認証を登録した VM では起動時に `gh auth setup-git` と SSH URL の HTTPS 変換を VM 内の Git 設定に適用する。共有プロジェクトの `https://github.com/`、`git@github.com:`、`ssh://git@github.com/` 形式の remote はそのまま利用できる。
-
-VM 内の対象プロジェクトでコミット後、通常の Git と GitHub CLI を使用する。
-
-```sh
-git push -u origin HEAD
-gh pr create --head "$(git branch --show-current)" --base main --fill
-```
-
-GitHub 側の認証権限が許可する範囲で、GitHub API の操作も可能になる。強制 push、ブランチ・タグ削除、main ブランチへの直接 push などの制限は GitHub の [Rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets) で管理する。
-
-トークンを登録し直す場合は上記の `sbx secret set` を実行する。利用を終了する場合は以下を実行する。
-
-```sh
-sbx secret rm github --sandbox agent-workspace
-```
-
-2026-12-20 に使い捨て VM で固定 Codex kit に含まれる `gh`、sbx の GitHub secret、Codex セッションからの Git credential helper のプレースホルダー利用を確認した。共通 VM で実際のトークンを使った GitHub API の認証、HTTPS push、ドラフト PR 作成に成功し、所有外リポジトリへの push の dry-run が拒否されることを確認した。検証用 PR は閉じ、検証用ブランチを削除した。
-
-## 残る検証と制約
-
-- OAuth の長期運用・更新。
-- 別の物理 LAN 機器を使った対照検証、ネットワーク切り替え中の状態遷移、強制終了後の回復。
-- ディスク上限 30 GiB は目標値。sbx v0.57.0 のローカル sandbox では容量上限を指定できない。
-
-## 設計資料
+環境ファイルのプランを確認する。実際の作成・再開・停止は、必要に応じて別名と空の workspace を持つ使い捨て環境で確認する。
 
 - [用語集](GLOSSARY.md)
-- [共通のエージェント隔離環境の設計](.scratch/shared-workspace/spec.md)
+- [環境ファイルへの移行設計](.scratch/environment-files/spec.md)
