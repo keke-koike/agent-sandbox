@@ -30,7 +30,15 @@ sbx settings set ssh.agentForwardingEnabled false
 
 ## 起動
 
-リポジトリ直下から、環境ファイルのプランを確認して起動する。
+リポジトリ直下で `./start.sh` を実行する。
+
+```text
+1) Codex
+2) Paseo on Codex
+>
+```
+
+`1` はターミナルで Codex を起動する。環境ファイルのプランを確認する場合や、メニューを経由せずに起動する場合は次を実行する。
 
 ```sh
 sbx env plan ./sbxenv.yaml
@@ -48,6 +56,18 @@ agent-sandbox/
 ```
 
 workspace 内の全プロジェクトをエージェントが編集できる。環境ファイルは共有範囲の外側に置く。ホストで workspace 内のコードや Git hooks を実行する際には、通常のホスト権限が適用される。
+
+### Paseo on Codex
+
+`2` を選ぶと、同じ `agent-workspace` VM 内に Paseo CLI をインストールしてデーモンを起動する。初回は `sbx` の環境プランの承認を求められる場合がある。インストールにはゲスト内の Node.js 22.16 以上と npm が必要。
+
+Mac のブラウザで [Paseo Web UI](http://127.0.0.1:6767/) を開き、`workspace/` のプロジェクトを選んで Codex エージェントを作成する。VM 内でもプロジェクトの絶対パスは Mac 上と同じ。Paseo で起動する Codex には `approval_policy: never` と `sandbox_mode: danger-full-access` が適用され、操作ごとの承認なしで VM 内を操作できる。接続先は Mac のループバックに限定し、Paseo のリレーは無効にしている。 [Paseo の Codex 設定](https://paseo.sh/docs/reference/sdk#codex)
+
+Paseo だけを停止する場合は次を実行する。再開は `./start.sh` の `2` を選ぶ。
+
+```sh
+sbx env exec ./sbxenv.yaml -- bash -c '"$HOME/.local/bin/paseo" daemon stop'
+```
 
 ## 再開と管理
 
