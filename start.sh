@@ -35,9 +35,10 @@ GUEST
 }
 
 printf '1) Codex\n2) Paseo on Codex\n> '
-read -r choice || exit 1
+read -r choice || exit 0
 
 case "$choice" in
+  '') exit 0 ;;
   1) exec sbx env run "$environment" ;;
   2) start_paseo ;;
   *) printf '1 または 2 を入力してください。\n' >&2; exit 1 ;;
