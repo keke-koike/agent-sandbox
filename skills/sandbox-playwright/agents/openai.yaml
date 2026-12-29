@@ -1,0 +1,4 @@
+interface:
+  display_name: "Playwright ブラウザ検証"
+  short_description: "共通 VM のブラウザで画面操作やポップアップを確認します"
+  default_prompt: "$sandbox-playwright を使って、指定の URL を開き、依頼したブラウザ操作の結果を確認してください。"

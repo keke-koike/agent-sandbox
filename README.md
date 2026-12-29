@@ -100,6 +100,12 @@ sbx env rm ./sbxenv.yaml
 
 [環境ファイル](https://docs.docker.com/sandboxes-cli/configuration/environment-files/) は固定した公式 Codex kit と CPU・メモリを宣言する。標準の Python、Git、GitHub CLI、Docker をそのまま使用する。Node.js、npm、TypeScript などは、必要なプロジェクトで指定された版を用意する。追加のサービスが必要であれば標準の `sbx policy allow network --sandbox agent-workspace <destination>` で許可する。
 
+### Playwright ブラウザ検証
+
+スキルが導入済みの共通 VM では、新しい Codex または Paseo のセッションで「この URL を開いてボタンを押し、ポップアップが出るか確認して」のように依頼する。スキル名を指定する場合は `$sandbox-playwright` を使う。
+
+スキルのソースは [skills/sandbox-playwright/](skills/sandbox-playwright/) で管理し、共通 VM の `~/.agents/skills/sandbox-playwright/` に配置する。
+
 ## 認証付き Git
 
 GitHub で対象リポジトリを選択した [Fine-grained PAT](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens) を作成し、必要な Contents と Pull requests 権限を設定する。共通 VM に限定してトークンを対話入力で登録する。
