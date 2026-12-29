@@ -18,6 +18,7 @@ fi
 "$paseo" daemon config set daemon.listen 0.0.0.0:6767
 "$paseo" daemon config set daemon.relay.enabled false
 "$paseo" daemon config set features.webUi.enabled true
+"$paseo" daemon config set pluginsEnabled true
 providers=$("$paseo" daemon config get agents.providers | node -e '
   const { value = {} } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
   value.codex ??= {};
@@ -27,9 +28,32 @@ providers=$("$paseo" daemon config get agents.providers | node -e '
   process.stdout.write(JSON.stringify(value));
 ')
 "$paseo" daemon config set agents.providers "$providers"
+"$paseo" daemon start
+
+plugin_source=anh-chu/genui
+plugin_id=genui
+plugin_status=$("$paseo" plugin ls --json | node -e '
+  const [id, source] = process.argv.slice(1);
+  const plugins = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+  const plugin = plugins.find((entry) => entry.id === id);
+  if (!plugin) {
+    process.stdout.write("missing");
+  } else if (plugin.installation?.identity?.registry?.id !== source) {
+    console.error(`Paseo のプラグイン ID「${id}」は ${source} 以外のプラグインに使われています。`);
+    process.exitCode = 1;
+  } else {
+    process.stdout.write(plugin.enabled ? plugin.status : "disabled");
+  }
+' "$plugin_id" "$plugin_source")
+
+case "$plugin_status" in
+  missing) "$paseo" plugin add "$plugin_source" ;;
+  disabled) "$paseo" plugin enable "$plugin_id" ;;
+  running) ;;
+  *) "$paseo" plugin reload "$plugin_id" ;;
+esac
 GUEST
 
-  sbx env exec "$environment" -- bash -c 'exec "$HOME/.local/bin/paseo" daemon start'
   sbx port publish "$sandbox" 127.0.0.1:6767:6767/tcp4
   printf '\nPaseo: http://127.0.0.1:6767/\n'
 }
