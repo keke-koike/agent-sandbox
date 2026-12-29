@@ -49,8 +49,7 @@ ensure_registry_plugin() {
 
   case "$plugin_status" in
     missing) "$paseo" plugin add "$plugin_source" ;;
-    disabled) "$paseo" plugin enable "$plugin_id" ;;
-    running) ;;
+    disabled|running) ;;
     *) "$paseo" plugin reload "$plugin_id" ;;
   esac
 }
