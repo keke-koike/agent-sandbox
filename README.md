@@ -102,14 +102,9 @@ sbx env rm ./sbxenv.yaml
 
 ### Playwright ブラウザ検証
 
-Codex と Paseo の両方で使うブラウザ検証スキルは `skills/sandbox-playwright/` で管理する。初回と更新時にリポジトリ直下から次を実行し、共通 VM のユーザー用スキルディレクトリにコピーする。
+スキルが導入済みの共通 VM では、新しい Codex または Paseo のセッションで「この URL を開いてボタンを押し、ポップアップが出るか確認して」のように依頼する。スキル名を指定する場合は `$sandbox-playwright` を使う。
 
-```sh
-tar --no-xattrs -C skills -cf - sandbox-playwright |
-  sbx env exec -i ./sbxenv.yaml -- sh -c 'mkdir -p "$HOME/.agents/skills" && tar -xf - -C "$HOME/.agents/skills"'
-```
-
-新しい Codex または Paseo のセッションで「この URL を開いてボタンを押し、ポップアップが出るか確認して」のように依頼する。スキル名を指定する場合は `$sandbox-playwright` を使う。Playwright CLI と Chromium はスキルのセットアップ時に VM 内へ導入される。
+スキルのソースは [skills/sandbox-playwright/](skills/sandbox-playwright/) で管理し、共通 VM の `~/.agents/skills/sandbox-playwright/` に配置する。
 
 ## 認証付き Git
 
