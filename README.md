@@ -61,7 +61,7 @@ workspace 内の全プロジェクトをエージェントが編集できる。�
 
 `2` を選ぶと、同じ `agent-workspace` VM 内に Paseo CLI をインストールしてデーモンを起動する。初回は `sbx` の環境プランの承認を求められる場合がある。インストールにはゲスト内の Node.js 22.16 以上と npm が必要。
 
-起動時に VM 内の Paseo のプラグイン機能を有効にし、Generative UI（`anh-chu/genui`）を未導入の場合はインストールする。無効化されている場合は有効に戻す。Web UI ではサイドバーの **Gen-UI Gallery** でサンプルを確認できる。 [Generative UI](https://paseo.sh/plugins/anh-chu/genui)
+起動時に VM 内の Paseo のプラグイン機能を有効にし、Generative UI（`anh-chu/genui`）と Better Paseo（`roundreddot/better-paseo`）を未導入の場合はインストールする。無効化されているプラグインは有効に戻す。Web UI ではサイドバーの **Gen-UI Gallery** でサンプルを確認でき、**Settings → Plugins → Better Paseo** で Better Paseo を設定できる。 [Generative UI](https://paseo.sh/plugins/anh-chu/genui) [Better Paseo](https://paseo.sh/plugins/roundreddot/better-paseo)
 
 Mac のブラウザで [Paseo Web UI](http://127.0.0.1:6767/) を開き、`workspace/` のプロジェクトを選んで Codex エージェントを作成する。VM 内でもプロジェクトの絶対パスは Mac 上と同じ。Paseo で起動する Codex には `approval_policy: never` と `sandbox_mode: danger-full-access` が適用され、操作ごとの承認なしで VM 内を操作できる。接続先は Mac のループバックに限定し、Paseo のリレーは無効にしている。 [Paseo の Codex 設定](https://paseo.sh/docs/reference/sdk#codex)
 
