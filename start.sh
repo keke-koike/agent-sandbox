@@ -30,9 +30,10 @@ providers=$("$paseo" daemon config get agents.providers | node -e '
 "$paseo" daemon config set agents.providers "$providers"
 "$paseo" daemon start
 
-plugin_source=anh-chu/genui
-plugin_id=genui
-plugin_status=$("$paseo" plugin ls --json | node -e '
+ensure_registry_plugin() {
+  local plugin_source=$1 plugin_id=$2 plugin_status
+
+  plugin_status=$("$paseo" plugin ls --json | node -e '
   const [id, source] = process.argv.slice(1);
   const plugins = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
   const plugin = plugins.find((entry) => entry.id === id);
@@ -46,12 +47,15 @@ plugin_status=$("$paseo" plugin ls --json | node -e '
   }
 ' "$plugin_id" "$plugin_source")
 
-case "$plugin_status" in
-  missing) "$paseo" plugin add "$plugin_source" ;;
-  disabled) "$paseo" plugin enable "$plugin_id" ;;
-  running) ;;
-  *) "$paseo" plugin reload "$plugin_id" ;;
-esac
+  case "$plugin_status" in
+    missing) "$paseo" plugin add "$plugin_source" ;;
+    disabled|running) ;;
+    *) "$paseo" plugin reload "$plugin_id" ;;
+  esac
+}
+
+ensure_registry_plugin anh-chu/genui genui
+ensure_registry_plugin roundreddot/better-paseo better-paseo
 GUEST
 
   sbx port publish "$sandbox" 127.0.0.1:6767:6767/tcp4
