@@ -7,7 +7,7 @@ sandbox=agent-workspace
 
 prepare_sandbox() {
   sbx env run --detach "$environment"
-  sbx env exec -i "$environment" -- bash -s < "$root/skills/install-matt-pocock.sh"
+  sbx env exec -i "$environment" -- bash -s < "$root/scripts/install-matt-pocock-skills.sh"
 }
 
 start_paseo() {
