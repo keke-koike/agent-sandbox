@@ -2,9 +2,7 @@
 set -euo pipefail
 
 repository=https://github.com/mattpocock/skills.git
-revision=558baad362af1352fb24c7998d758ba15ed8d581
 cache="$HOME/.local/share/agent-sandbox/matt-pocock"
-snapshot="$cache/$revision"
 skills_root="$HOME/.agents/skills"
 link="$skills_root/matt-pocock"
 
@@ -24,13 +22,28 @@ elif [[ -e "$link" ]]; then
   exit 1
 fi
 
+use_installed_snapshot() {
+  if [[ -n "$current_snapshot" && -d "$current_snapshot" ]]; then
+    printf '最新版を取得できなかったため、導入済みの Matt Pocock スキルを使用します。\n' >&2
+    exit 0
+  fi
+  printf 'Matt Pocock のスキルを取得できませんでした。\n' >&2
+  exit 1
+}
+
+remote_head=$(GIT_TERMINAL_PROMPT=0 git -c credential.helper= ls-remote --exit-code "$repository" refs/heads/main) ||
+  use_installed_snapshot
+revision=${remote_head%%$'\t'*}
+snapshot="$cache/$revision"
+
 if [[ ! -d "$snapshot" ]]; then
   printf 'Matt Pocock のスキルをインストールします (%s)。\n' "${revision:0:7}"
   staging=$(mktemp -d "$cache/.install.XXXXXXXX")
   trap 'rm -rf -- "$staging"' EXIT
 
   git -C "$staging" init --quiet
-  GIT_TERMINAL_PROMPT=0 git -C "$staging" -c credential.helper= fetch --quiet --depth=1 "$repository" "$revision"
+  GIT_TERMINAL_PROMPT=0 git -C "$staging" -c credential.helper= fetch --quiet --depth=1 "$repository" "$revision" ||
+    use_installed_snapshot
   git -C "$staging" archive "$revision" skills | tar -xf - -C "$staging"
   mv -T -- "$staging/skills" "$snapshot"
 fi
