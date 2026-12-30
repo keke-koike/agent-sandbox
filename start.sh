@@ -5,8 +5,12 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 environment="$root/sbxenv.yaml"
 sandbox=agent-workspace
 
-start_paseo() {
+prepare_sandbox() {
   sbx env run --detach "$environment"
+  sbx env exec -i "$environment" -- bash -s < "$root/skills/install-matt-pocock.sh"
+}
+
+start_paseo() {
   sbx env exec -i "$environment" -- bash -s <<'GUEST'
 set -euo pipefail
 
@@ -67,7 +71,7 @@ read -r choice || exit 0
 
 case "$choice" in
   '') exit 0 ;;
-  1) exec sbx env run "$environment" ;;
-  2) start_paseo ;;
+  1) prepare_sandbox; exec sbx env run "$environment" ;;
+  2) prepare_sandbox; start_paseo ;;
   *) printf '1 または 2 を入力してください。\n' >&2; exit 1 ;;
 esac

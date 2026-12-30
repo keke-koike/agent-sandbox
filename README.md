@@ -38,11 +38,10 @@ sbx settings set ssh.agentForwardingEnabled false
 >
 ```
 
-`1` はターミナルで Codex を起動する。環境ファイルのプランを確認する場合や、メニューを経由せずに起動する場合は次を実行する。
+`1` はターミナルで Codex を起動する。どちらの選択肢でも、エージェントの起動前に共通 VM 内の Matt Pocock スキルを準備する。環境ファイルのプランは次のコマンドで確認できる。
 
 ```sh
 sbx env plan ./sbxenv.yaml
-sbx env run ./sbxenv.yaml
 ```
 
 初回は共通 VM と公式 Codex kit が用意され、Codex が起動する。次回以降は同じ VM を再利用する。`sbx env run` の承認画面で workspace と kit を確認する。
@@ -101,6 +100,12 @@ sbx env rm ./sbxenv.yaml
 ## 開発ツール
 
 [環境ファイル](https://docs.docker.com/sandboxes-cli/configuration/environment-files/) は固定した公式 Codex kit と CPU・メモリを宣言する。標準の Python、Git、GitHub CLI、Docker をそのまま使用する。Node.js、npm、TypeScript などは、必要なプロジェクトで指定された版を用意する。追加のサービスが必要であれば標準の `sbx policy allow network --sandbox agent-workspace <destination>` で許可する。
+
+### Matt Pocock のスキル
+
+リポジトリを pull したら `./start.sh` を実行する。初回は共通 VM から公開 GitHub リポジトリに接続し、インストーラーで固定したコミットを取得する。同じコミットは次回以降も再利用する。スキルはゲストの `~/.agents/skills/matt-pocock` から、Codex と Paseo の新しいセッションで利用できる。 [Matt Pocock Skills](https://github.com/mattpocock/skills)
+
+`$tdd` や `$code-review` で呼び出せる。利用先のプロジェクトで課題管理やドメイン文書の設定が必要なら、`$setup-matt-pocock-skills` を実行する。
 
 ### Playwright ブラウザ検証
 
