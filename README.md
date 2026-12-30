@@ -103,7 +103,7 @@ sbx env rm ./sbxenv.yaml
 
 ### Matt Pocock のスキル
 
-リポジトリを pull したら `./start.sh` を実行する。起動時に共通 VM から上流の `main` を確認し、最新版を導入する。コミットが同じ場合や、最新版を取得できず導入済みの版がある場合は、VM 内のキャッシュを再利用する。スキルはゲストの `~/.agents/skills/matt-pocock` から、Codex と Paseo の新しいセッションで利用できる。 [インストーラー](scripts/install-matt-pocock-skills.sh) · [Matt Pocock Skills](https://github.com/mattpocock/skills)
+リポジトリを pull したら `./start.sh` を実行する。未導入の場合だけ、共通 VM から上流の `main` を取得する。導入済みの場合は GitHub に接続せず、既存のスキルを使う。スキルはゲストの `~/.agents/skills/matt-pocock` から、Codex と Paseo の新しいセッションで利用できる。 [インストーラー](scripts/install-matt-pocock-skills.sh) · [Matt Pocock Skills](https://github.com/mattpocock/skills)
 
 `$tdd` や `$code-review` で呼び出せる。利用先のプロジェクトで課題管理やドメイン文書の設定が必要なら、`$setup-matt-pocock-skills` を実行する。
 
