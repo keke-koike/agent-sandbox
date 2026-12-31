@@ -38,7 +38,7 @@ sbx settings set ssh.agentForwardingEnabled false
 >
 ```
 
-`1` はターミナルで Codex を起動する。どちらの選択肢でも、エージェントの起動前に共通 VM 内の Matt Pocock スキルを準備する。環境ファイルのプランは次のコマンドで確認できる。
+`1` はターミナルで Codex を起動する。どちらの選択肢でも、エージェントの起動前に開発プレビュー用のポートを公開し、共通 VM 内に開発プレビュー用スキルと Matt Pocock スキルを準備する。環境ファイルのプランは次のコマンドで確認できる。
 
 ```sh
 sbx env plan ./sbxenv.yaml
@@ -81,14 +81,11 @@ sbx stop agent-workspace
 
 `create` は Codex を起動せずに環境を用意する。会話と開発データは共通 VM の中に保存される。`sbx env exec ./sbxenv.yaml -- <command>` でゲスト内コマンドも実行できる。
 
-プレビューが必要な場合は、例えばポート 3000 を Mac のループバックに公開する。
+`./start.sh` は開発プレビューに使う VM のポート 3000 を Mac の `127.0.0.1:3000` に公開する。現在の公開設定を確認するには次を実行する。
 
 ```sh
-sbx port publish agent-workspace 127.0.0.1:3000:3000/tcp4
-sbx port unpublish agent-workspace 127.0.0.1:3000:3000/tcp4
+sbx port ls agent-workspace
 ```
-
-固定ポートを毎回利用する場合は、環境ファイルの `ports` に宣言する。宣言したポート設定は VM の新規作成時に反映される。
 
 VM を削除するときは対象と削除プランを確認する。`workspace/` のホスト上のファイルは保持されるが、VM 内の会話、キャッシュ、VM 専用の認証情報は削除対象となる。
 
@@ -106,6 +103,18 @@ sbx env rm ./sbxenv.yaml
 リポジトリを pull したら `./start.sh` を実行する。未導入の場合だけ、共通 VM から上流の `main` を取得する。導入済みの場合は GitHub に接続せず、既存のスキルを使う。スキルはゲストの `~/.agents/skills/matt-pocock` から、Codex と Paseo の新しいセッションで利用できる。 [インストーラー](scripts/install-matt-pocock-skills.sh) · [Matt Pocock Skills](https://github.com/mattpocock/skills)
 
 `$tdd` や `$code-review` で呼び出せる。利用先のプロジェクトで課題管理やドメイン文書の設定が必要なら、`$setup-matt-pocock-skills` を実行する。
+
+### Mac のブラウザで開発プレビュー
+
+`./start.sh` で起動した共通 VM の Codex または Paseo で対象プロジェクトを開き、「Mac のブラウザで確認できるように開発サーバーを起動して」と依頼する。スキル名で指定する場合は `$sandbox-dev-preview` を使う。
+
+開発サーバーが VM 内の `0.0.0.0:3000` で起動したら、Mac のブラウザで [http://127.0.0.1:3000/](http://127.0.0.1:3000/) を開く。このポートは共通 VM 内で共有する。別のプロジェクトに切り替えるときは、先に使用中の開発サーバーを停止する。Mac 側でもポート 3000 が空いている必要がある。
+
+手動で起動する場合、`dev` スクリプトが Vite を直接起動するプロジェクトでは、VM 内で次を実行する。
+
+```sh
+pnpm run dev --host 0.0.0.0 --port 3000 --strictPort
+```
 
 ### Playwright ブラウザ検証
 
