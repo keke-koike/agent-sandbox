@@ -9,9 +9,13 @@ prepare_sandbox() {
   sbx env run --detach "$environment"
   sbx port publish "$sandbox" 127.0.0.1:3000:3000/tcp4
   sbx env exec -i "$environment" -- bash -s < "$root/scripts/install-matt-pocock-skills.sh"
+
+  # skills/ は共有範囲の外にあるため、標準入力で共通 VM に送り、
+  # Codex と Paseo が参照する VM 内のスキルディレクトリに配置する。
   sbx env exec -i "$environment" -- bash -euc '
     destination="$HOME/.agents/skills/sandbox-dev-preview"
     mkdir -p -- "$destination"
+    # 書き込みが完了してから置き換え、失敗時は一時ファイルを削除する。
     staging=$(mktemp "$destination/.SKILL.XXXXXXXX")
     trap '\''rm -f -- "$staging"'\'' EXIT
     cat > "$staging"
