@@ -7,7 +7,16 @@ sandbox=agent-workspace
 
 prepare_sandbox() {
   sbx env run --detach "$environment"
+  sbx port publish "$sandbox" 127.0.0.1:3000:3000/tcp4
   sbx env exec -i "$environment" -- bash -s < "$root/scripts/install-matt-pocock-skills.sh"
+  sbx env exec -i "$environment" -- bash -euc '
+    destination="$HOME/.agents/skills/sandbox-dev-preview"
+    mkdir -p -- "$destination"
+    staging=$(mktemp "$destination/.SKILL.XXXXXXXX")
+    trap '\''rm -f -- "$staging"'\'' EXIT
+    cat > "$staging"
+    mv -f -- "$staging" "$destination/SKILL.md"
+  ' < "$root/skills/sandbox-dev-preview/SKILL.md"
 }
 
 start_paseo() {
