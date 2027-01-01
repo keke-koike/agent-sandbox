@@ -2,6 +2,7 @@
 /workspace/
 /.profiles/
 node_modules/
+/.pnpm-store/
 .env
 .env.*
 .npmrc

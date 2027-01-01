@@ -38,7 +38,7 @@ sbx settings set ssh.agentForwardingEnabled false
 >
 ```
 
-`1` はターミナルで Codex を起動する。どちらの選択肢でも、エージェントの起動前に開発プレビュー用のポートを公開し、共通 VM 内に開発プレビュー用スキルと Matt Pocock スキルを準備する。環境ファイルのプランは次のコマンドで確認できる。
+`1` はターミナルで Codex を起動する。どちらの選択肢でも、エージェントの起動前に開発プレビュー用のポートを公開し、共通 VM 内に開発プレビュー用スキルを準備する。Matt Pocock スキルの導入と、`.env` に設定された Google Sheets MCP の接続は、VM の初回作成時に `postCreate` で実行する。環境ファイルのプランは次のコマンドで確認できる。
 
 ```sh
 sbx env plan ./sbxenv.yaml
@@ -98,9 +98,26 @@ sbx env rm ./sbxenv.yaml
 
 [環境ファイル](https://docs.docker.com/sandboxes-cli/configuration/environment-files/) は固定した公式 Codex kit と CPU・メモリを宣言する。標準の Python、Git、GitHub CLI、Docker をそのまま使用する。Node.js、npm、TypeScript などは、必要なプロジェクトで指定された版を用意する。追加のサービスが必要であれば標準の `sbx policy allow network --sandbox agent-workspace <destination>` で許可する。
 
+### ホスト側の TypeScript
+
+Mac 側で `mcp-tools/` の型チェックを行うときは、ルートの `.node-version` に記載された Node.js と `package.json` の `packageManager` に記載された pnpm を用意し、次を実行する。
+
+```sh
+pnpm install --frozen-lockfile
+pnpm typecheck
+```
+
+Google Sheets の認証ツールは Mac 側の Node.js で直接動く。pnpm で導入する依存関係は開発時の検証に使う。
+
 ### Matt Pocock のスキル
 
-リポジトリを pull したら `./start.sh` を実行する。未導入の場合だけ、共通 VM から上流の `main` を取得する。導入済みの場合は GitHub に接続せず、既存のスキルを使う。スキルはゲストの `~/.agents/skills/matt-pocock` から、Codex と Paseo の新しいセッションで利用できる。 [インストーラー](scripts/install-matt-pocock-skills.sh) · [Matt Pocock Skills](https://github.com/mattpocock/skills)
+`sbx env create` または `sbx env run` で初めて VM を作成すると、共通 VM から上流の `main` を取得する。スキルはゲストの `~/.agents/skills/matt-pocock` に入り、Codex と Paseo の新しいセッションで利用できる。 [インストーラー](scripts/install-matt-pocock-skills.sh) · [Matt Pocock Skills](https://github.com/mattpocock/skills)
+
+既存 VM で未導入の場合は、Mac 側のリポジトリ直下から一度実行する。
+
+```sh
+sbx exec -i agent-workspace bash -s < scripts/install-matt-pocock-skills.sh
+```
 
 `$tdd` や `$code-review` で呼び出せる。利用先のプロジェクトで課題管理やドメイン文書の設定が必要なら、`$setup-matt-pocock-skills` を実行する。
 
@@ -121,6 +138,27 @@ pnpm run dev --host 0.0.0.0 --port 3000 --strictPort
 スキルが導入済みの共通 VM では、新しい Codex または Paseo のセッションで「この URL を開いてボタンを押し、ポップアップが出るか確認して」のように依頼する。スキル名を指定する場合は `$sandbox-playwright` を使う。
 
 スキルのソースは [skills/sandbox-playwright/](skills/sandbox-playwright/) で管理し、共通 VM の `~/.agents/skills/sandbox-playwright/` に配置する。
+
+## Google Sheets MCP
+
+自分の Google アカウントで使う場合は、Google Cloud の Personal mode で **Desktop app** の OAuth クライアントを作成し、**Use this client for an AI-powered agent** を有効にする。`sbx mcp auth` は認証時に空いているローカルポートを選ぶため、以前の Web application 用に登録した固定リダイレクト URI を使う場合は Desktop app 用のクライアントを作り直す。 [Google の設定ガイド](https://developers.google.com/workspace/sheets/api/guides/configure-mcp-server#quick_setup_for_personal_use)
+
+Mac 側でリポジトリ直下の `.env` にクライアント情報を引用符なしで記入する。このファイルは Git の除外対象で、VM との共有範囲の外にある。
+
+```dotenv
+GOOGLE_SHEETS_CLIENT_ID=xxx.apps.googleusercontent.com
+GOOGLE_SHEETS_CLIENT_SECRET=xxx
+```
+
+VM の初回作成時に `postCreate` が MCP を登録・接続する。`.env` に両方の値があればセットアップし、Google の OAuth 同意は初めて Sheets を使うときに行う。稼働中の `agent-workspace` に追加する場合は、Mac 側で実行する。
+
+```sh
+bash scripts/setup-google-sheets-mcp.sh
+```
+
+初回の Sheets 操作を依頼すると、Codex が認証用 MCP ツールを呼び、Mac のブラウザで Google の同意画面を開く。読み書き権限を承認すると、Codex が元の操作を続ける。既存 VM に追加した場合は、新しい Codex セッションで案内用スキルを使える。
+
+認証用の `mcp-tools/google-sheets-auth.ts` は Mac 側で実行され、Google Sheets に対する `sbx mcp auth` とブラウザ起動を行う。Mac 側ではルートの `.node-version` に記載された Node.js を使う。 [Node.js の TypeScript 対応](https://nodejs.org/api/typescript.html#type-stripping) · [Docker のローカル MCP の設定](https://docs.docker.com/sandboxes-cli/mcp-gateway/#local-stdio-server)
 
 ## 認証付き Git
 
