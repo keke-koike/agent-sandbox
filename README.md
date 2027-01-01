@@ -44,7 +44,7 @@ sbx settings set ssh.agentForwardingEnabled false
 sbx env plan ./sbxenv.yaml
 ```
 
-初回は共通 VM と公式 Codex kit が用意され、Codex が起動する。次回以降は同じ VM を再利用する。`sbx env run` の承認画面で workspace と kit を確認する。
+初回は共通 VM と公式 Codex kit が用意され、Codex が起動する。次回以降は同じ VM を再利用する。`./start.sh` は `sbx env run --force` を使い、`postCreate` を含む環境プランを承認プロンプトなしで適用する。適用内容を事前に確認する場合は、上の `sbx env plan` を実行する。
 
 ```text
 agent-sandbox/
@@ -58,7 +58,7 @@ workspace 内の全プロジェクトをエージェントが編集できる。�
 
 ### Paseo on Codex
 
-`2` を選ぶと、同じ `agent-workspace` VM 内に Paseo CLI をインストールしてデーモンを起動する。初回は `sbx` の環境プランの承認を求められる場合がある。インストールにはゲスト内の Node.js 22.16 以上と npm が必要。
+`2` を選ぶと、同じ `agent-workspace` VM 内に Paseo CLI をインストールしてデーモンを起動する。インストールにはゲスト内の Node.js 22.16 以上と npm が必要。
 
 起動時に VM 内の Paseo のプラグイン機能を有効にし、Generative UI（`anh-chu/genui`）と Better Paseo（`roundreddot/better-paseo`）を未導入の場合はインストールする。個別に無効化したプラグインは、次回起動時も無効のままになる。Web UI ではサイドバーの **Gen-UI Gallery** でサンプルを確認でき、**Settings → Plugins → Better Paseo** で Better Paseo を設定できる。 [Generative UI](https://paseo.sh/plugins/anh-chu/genui) [Better Paseo](https://paseo.sh/plugins/roundreddot/better-paseo)
 
@@ -79,7 +79,7 @@ sbx inspect agent-workspace
 sbx stop agent-workspace
 ```
 
-`create` は Codex を起動せずに環境を用意する。会話と開発データは共通 VM の中に保存される。`sbx env exec ./sbxenv.yaml -- <command>` でゲスト内コマンドも実行できる。
+`create` は Codex を起動せずに環境を用意する。承認なしで作成する場合は `sbx env create --force ./sbxenv.yaml` を実行する。会話と開発データは共通 VM の中に保存される。`sbx env exec ./sbxenv.yaml -- <command>` でゲスト内コマンドも実行できる。
 
 `./start.sh` は開発プレビューに使う VM のポート 3000 を Mac の `127.0.0.1:3000` に公開する。現在の公開設定を確認するには次を実行する。
 
