@@ -65,11 +65,11 @@ sbx env exec ./sbxenv.yaml -- bash -c '"$HOME/.local/bin/paseo" daemon stop'
 
 ### VM 内で Playwright を使う
 
-Playwright スキルを使う場合は、VM を起動した状態で Mac のリポジトリルートから手動で配置する。
+Playwright スキルを初めて使う場合は、共通 VM を作成した後、Mac のリポジトリルートから VM 内の `~/.agents/skills/` に配置する。作成済みの VM が停止中の場合は `sbx env exec` が起動する。
 
 ```sh
-tar -C skills -cf - sandbox-playwright |
-  sbx exec -i agent-workspace bash -ec 'mkdir -p "$HOME/.agents/skills"; tar -xf - -C "$HOME/.agents/skills"'
+tar --no-mac-metadata --no-xattrs -C skills -cf - sandbox-playwright |
+  sbx env exec -i ./sbxenv.yaml -- bash -ec 'mkdir -p "$HOME/.agents/skills"; tar -xf - -C "$HOME/.agents/skills"'
 ```
 
 VM 内に Node.js と npm を用意し、新しい Codex または Paseo のセッションで `$sandbox-playwright` を指定して検証を依頼する。初回は同梱スクリプトで Playwright CLI と Chromium をセットアップする。VM 内のアプリを検証するときは VM 内のループバック URL を指定する。 [Playwright スキルの手順](skills/sandbox-playwright/SKILL.md)
