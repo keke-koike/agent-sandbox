@@ -103,15 +103,6 @@ bash scripts/setup-google-sheets-mcp.sh
 
 新しい Codex セッションで `$sandbox-google-sheets` を指定して Sheets の操作を依頼できる。OAuth が必要になると、`google_sheets_sign_in` が Mac のブラウザで同意画面を開く。権限を承認すると、Codex が元の操作を再試行する。認証用 MCP は Mac 側の Node.js で動く。 [案内スキル](skills/sandbox-google-sheets/SKILL.md) · [認証ツール](mcp-tools/google-sheets-auth.ts)
 
-### Mac 側での型チェック
-
-[.node-version](.node-version) の Node.js と [package.json](package.json) の `packageManager` に指定された pnpm を使う。pnpm で導入する依存関係は `mcp-tools/` の型チェック用。
-
-```sh
-pnpm install --frozen-lockfile
-pnpm typecheck
-```
-
 ## GitHub の HTTPS 認証
 
 GitHub で対象リポジトリを選択した fine-grained PAT を作成し、用途に応じて Contents と Pull requests の権限を設定する。トークンは `agent-workspace` に限定して対話入力で登録する。 [GitHub の PAT 設定ガイド](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
