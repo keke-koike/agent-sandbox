@@ -6,9 +6,8 @@ environment="$root/sbxenv.yaml"
 sandbox=agent-workspace
 
 prepare_sandbox() {
-  sbx env run --detach "$environment"
+  sbx env run --force --detach "$environment"
   sbx port publish "$sandbox" 127.0.0.1:3000:3000/tcp4
-  sbx env exec -i "$environment" -- bash -s < "$root/scripts/install-matt-pocock-skills.sh"
 
   # skills/ は共有範囲の外にあるため、標準入力で共通 VM に送り、
   # Codex と Paseo が参照する VM 内のスキルディレクトリに配置する。
@@ -84,7 +83,7 @@ read -r choice || exit 0
 
 case "$choice" in
   '') exit 0 ;;
-  1) prepare_sandbox; exec sbx env run "$environment" ;;
+  1) prepare_sandbox; exec sbx env run --force "$environment" ;;
   2) prepare_sandbox; start_paseo ;;
   *) printf '1 または 2 を入力してください。\n' >&2; exit 1 ;;
 esac
