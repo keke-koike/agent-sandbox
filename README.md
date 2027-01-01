@@ -139,4 +139,3 @@ Mac のリポジトリルートから実行する。
 VM を削除する場合は `sbx env rm ./sbxenv.yaml` で対象と削除プランを確認する。ホストの `workspace/` は保持され、VM 内の会話、キャッシュ、開発ツールなどの状態は失われる。
 
 - [用語集](GLOSSARY.md)
-- [既存 VM を環境ファイルで管理するための移行設計](.scratch/environment-files/spec.md)
