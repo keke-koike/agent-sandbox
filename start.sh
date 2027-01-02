@@ -22,50 +22,15 @@ prepare_sandbox() {
   ' < "$root/skills/sandbox-dev-preview/SKILL.md"
 }
 
-ensure_guest_node() (
-  local node_version=v24.13.0 node_arch guest_arch archive release_url staging
-
-  guest_arch=$(sbx env exec "$environment" -- bash -ec '
-    export PATH="$HOME/.local/bin:$HOME/.local/share/paseo-node/bin:$PATH"
-    if ! command -v node >/dev/null || ! command -v npm >/dev/null; then
-      uname -m
-    fi
-  ') || exit
-  case "$guest_arch" in
-    '') exit 0 ;;
-    aarch64|arm64) node_arch=arm64 ;;
-    x86_64) node_arch=x64 ;;
-    *) printf 'Node.js の対象外アーキテクチャです: %s\n' "$guest_arch" >&2; exit 1 ;;
-  esac
-
-  staging=$(mktemp -d) || exit
-  trap 'rm -rf -- "$staging"' EXIT
-  cd -- "$staging" || exit
-
-  archive="node-$node_version-linux-$node_arch.tar.gz"
-  release_url="https://nodejs.org/dist/$node_version"
-  curl -fsSL --retry 3 -O "$release_url/$archive" || exit
-  curl -fsSL --retry 3 -O "$release_url/SHASUMS256.txt" || exit
-  awk -v archive="$archive" '$2 == archive' SHASUMS256.txt | shasum -a 256 --check || exit
-
-  sbx env exec -i "$environment" -- bash -euc '
-    node_parent="$HOME/.local/share"
-    mkdir -p -- "$node_parent"
-    staging=$(mktemp -d "$node_parent/.paseo-node.XXXXXXXX")
-    trap '\''rm -rf -- "$staging"'\'' EXIT
-    tar -xzf - --strip-components=1 -C "$staging"
-    if ! mv -T -- "$staging" "$node_parent/paseo-node"; then
-      [[ -x "$node_parent/paseo-node/bin/node" && -x "$node_parent/paseo-node/bin/npm" ]]
-    fi
-  ' < "$archive"
-)
-
 start_paseo() {
-  ensure_guest_node
   sbx env exec -i "$environment" -- bash -s <<'GUEST'
 set -euo pipefail
 
-export PATH="$HOME/.local/bin:$HOME/.local/share/paseo-node/bin:$PATH"
+if ! command -v node >/dev/null || ! command -v npm >/dev/null; then
+  sudo -n apt-get update
+  sudo -n apt-get install -y --no-install-recommends --no-remove nodejs-24 npm
+fi
+
 paseo="$HOME/.local/bin/paseo"
 paseo_version=0.22.4
 if [[ ! -x "$paseo" ]] || [[ $("$paseo" --version) != "$paseo_version" ]]; then

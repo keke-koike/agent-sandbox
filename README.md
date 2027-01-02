@@ -41,7 +41,7 @@ sbx policy ls agent-workspace --type network --wide
 
 ### Paseo on Codex
 
-`2` を選ぶと、VM 内の Node.js と npm を確認する。どちらかが見つからない場合は、Mac で Node.js 24.13.0（npm 同梱）の公式アーカイブを取得し、チェックサムを検証して VM の `~/.local/share/paseo-node` に展開する。
+`2` を選ぶと、共通 VM に Node.js または npm がない場合に、VM の既定の apt リポジトリから `nodejs-24` と `npm` を導入する。既存の Node.js を使う場合は 22.16 以上が必要。
 
 起動スクリプトは必要に応じて npm で `@getpaseo/cli@0.22.4` を VM の `~/.local` にインストールし、デーモンを起動する。Mac のブラウザで [Paseo Web UI](http://127.0.0.1:6767/) を開き、`workspace/` 内のプロジェクトを選んで Codex エージェントを作成する。
 
@@ -52,7 +52,7 @@ Generative UI（`anh-chu/genui`）と Better Paseo（`roundreddot/better-paseo`�
 Paseo デーモンを停止するには次を実行する。再開するには `./start.sh` で `2` を選ぶ。
 
 ```sh
-sbx env exec ./sbxenv.yaml -- bash -c 'export PATH="$HOME/.local/bin:$HOME/.local/share/paseo-node/bin:$PATH"; "$HOME/.local/bin/paseo" daemon stop'
+sbx env exec ./sbxenv.yaml -- bash -c '"$HOME/.local/bin/paseo" daemon stop'
 ```
 
 ## 開発プレビューとブラウザ検証
