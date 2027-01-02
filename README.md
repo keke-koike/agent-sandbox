@@ -39,13 +39,11 @@ sbx policy ls agent-workspace --type network --wide
 
 共通 VM に通信先を追加する場合は `sbx policy allow network --sandbox agent-workspace <destination>` を使う。
 
-### VM 内の pnpm
-
-`./start.sh` は、どちらのメニューでもルートの `package.json` に指定したバージョンの pnpm を VM の `~/.local/bin/pnpm` に用意する。pnpm 自体の初回導入には npm を使う。起動時に `node` または `npm` が見つからない場合は、公式配布の Node.js 24.13.0（npm 同梱）を VM の `~/.local/share/paseo-node` に導入する。Node.js の配布ファイルは Mac 側で `nodejs.org` から取得してチェックサムを検証し、VM に転送する。pnpm の初回導入には VM から npm レジストリへの接続が必要。セットアップに失敗しても `1` は Codex を起動する。
-
 ### Paseo on Codex
 
-`2` を選ぶと、起動スクリプトは必要に応じて pnpm で `@getpaseo/cli@0.22.4` を VM の `~/.local/share/paseo` にインストールし、デーモンを起動する。Mac のブラウザで [Paseo Web UI](http://127.0.0.1:6767/) を開き、`workspace/` 内のプロジェクトを選んで Codex エージェントを作成する。
+`2` を選ぶと、VM 内の Node.js と npm を確認する。どちらかが見つからない場合は、Mac で Node.js 24.13.0（npm 同梱）の公式アーカイブを取得し、チェックサムを検証して VM の `~/.local/share/paseo-node` に展開する。
+
+起動スクリプトは必要に応じて npm で `@getpaseo/cli@0.22.4` を VM の `~/.local` にインストールし、デーモンを起動する。Mac のブラウザで [Paseo Web UI](http://127.0.0.1:6767/) を開き、`workspace/` 内のプロジェクトを選んで Codex エージェントを作成する。
 
 デーモンのポート 6767 は Mac のループバックに公開する。Paseo のリレーは無効で、Paseo 経由の Codex には `approval_policy: never` と `sandbox_mode: danger-full-access` が適用される。 [Paseo の Codex 設定](https://paseo.sh/docs/reference/sdk#codex)
 
@@ -54,7 +52,7 @@ Generative UI（`anh-chu/genui`）と Better Paseo（`roundreddot/better-paseo`�
 Paseo デーモンを停止するには次を実行する。再開するには `./start.sh` で `2` を選ぶ。
 
 ```sh
-sbx env exec ./sbxenv.yaml -- bash -c 'export PATH="$HOME/.local/bin:$HOME/.local/share/paseo-node/bin:$PATH"; "$HOME/.local/share/paseo/node_modules/.bin/paseo" daemon stop'
+sbx env exec ./sbxenv.yaml -- bash -c 'export PATH="$HOME/.local/bin:$HOME/.local/share/paseo-node/bin:$PATH"; "$HOME/.local/bin/paseo" daemon stop'
 ```
 
 ## 開発プレビューとブラウザ検証

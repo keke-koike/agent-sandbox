@@ -60,37 +60,16 @@ ensure_guest_node() (
   ' < "$archive"
 )
 
-configure_guest() {
-  local choice=$1
-  ensure_guest_node || return
-  sbx env exec -i "$environment" -- bash -s -- "$choice" "$(cat "$root/package.json")" <<'GUEST'
+start_paseo() {
+  ensure_guest_node
+  sbx env exec -i "$environment" -- bash -s <<'GUEST'
 set -euo pipefail
 
 export PATH="$HOME/.local/bin:$HOME/.local/share/paseo-node/bin:$PATH"
-pnpm_version=$(node -e '
-  const { packageManager } = JSON.parse(process.argv[1]);
-  const match = /^pnpm@(\d+\.\d+\.\d+)$/.exec(packageManager);
-  if (!match) throw new Error("package.json の packageManager に pnpm のバージョンを指定してください。");
-  process.stdout.write(match[1]);
-' "$2")
-pnpm="$HOME/.local/bin/pnpm"
-if [[ ! -x "$pnpm" ]] || [[ $("$pnpm" --version) != "$pnpm_version" ]]; then
-  npm install --global --prefix "$HOME/.local" "@pnpm/exe@$pnpm_version"
-fi
-
-if [[ $1 == 1 ]]; then
-  exit 0
-fi
-
-paseo_dir="$HOME/.local/share/paseo"
-paseo="$paseo_dir/node_modules/.bin/paseo"
+paseo="$HOME/.local/bin/paseo"
 paseo_version=0.22.4
-install_stamp="$paseo_dir/.installed-$paseo_version"
-if [[ ! -f "$install_stamp" || ! -x "$paseo" ]] || [[ $("$paseo" --version) != "$paseo_version" ]]; then
-  mkdir -p -- "$paseo_dir"
-  "$pnpm" --dir "$paseo_dir" add --save-exact \
-    --allow-build=esbuild,msgpackr-extract,node-pty "@getpaseo/cli@$paseo_version"
-  touch -- "$install_stamp"
+if [[ ! -x "$paseo" ]] || [[ $("$paseo" --version) != "$paseo_version" ]]; then
+  npm install --global --prefix "$HOME/.local" "@getpaseo/cli@$paseo_version"
 fi
 
 "$paseo" daemon config set daemon.listen 0.0.0.0:6767
@@ -139,9 +118,7 @@ if ! ensure_registry_plugin roundreddot/better-paseo better-paseo; then
   printf 'Paseo プラグイン better-paseo のセットアップに失敗しました。\n' >&2
 fi
 GUEST
-}
 
-publish_paseo() {
   sbx port publish "$sandbox" 127.0.0.1:6767:6767/tcp4
   printf '\nPaseo: http://127.0.0.1:6767/\n'
 }
@@ -151,13 +128,7 @@ read -r choice || exit 0
 
 case "$choice" in
   '') exit 0 ;;
-  1)
-    prepare_sandbox
-    if ! configure_guest 1; then
-      printf 'Node.js または pnpm のセットアップに失敗しました。Codex を起動します。\n' >&2
-    fi
-    exec sbx env run --force "$environment"
-    ;;
-  2) prepare_sandbox; configure_guest 2; publish_paseo ;;
+  1) prepare_sandbox; exec sbx env run --force "$environment" ;;
+  2) prepare_sandbox; start_paseo ;;
   *) printf '1 または 2 を入力してください。\n' >&2; exit 1 ;;
 esac
