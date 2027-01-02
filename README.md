@@ -41,9 +41,9 @@ sbx policy ls agent-workspace --type network --wide
 
 ### Paseo on Codex
 
-VM 内に Node.js 22.16 以上と npm を用意する。開発ツールのバージョンは各プロジェクトの指定に合わせて VM 内で管理する。
+`2` を選ぶと、共通 VM に Node.js または npm がない場合に、VM の既定の apt リポジトリから `nodejs-24` と `npm` を導入する。既存の Node.js を使う場合は 22.16 以上が必要。
 
-`2` を選ぶと、起動スクリプトは必要に応じて `@getpaseo/cli@0.22.4` を VM の `~/.local` にインストールし、デーモンを起動する。Mac のブラウザで [Paseo Web UI](http://127.0.0.1:6767/) を開き、`workspace/` 内のプロジェクトを選んで Codex エージェントを作成する。
+起動スクリプトは必要に応じて npm で `@getpaseo/cli@0.22.4` を VM の `~/.local` にインストールし、デーモンを起動する。Mac のブラウザで [Paseo Web UI](http://127.0.0.1:6767/) を開き、`workspace/` 内のプロジェクトを選んで Codex エージェントを作成する。
 
 デーモンのポート 6767 は Mac のループバックに公開する。Paseo のリレーは無効で、Paseo 経由の Codex には `approval_policy: never` と `sandbox_mode: danger-full-access` が適用される。 [Paseo の Codex 設定](https://paseo.sh/docs/reference/sdk#codex)
 

@@ -26,9 +26,15 @@ start_paseo() {
   sbx env exec -i "$environment" -- bash -s <<'GUEST'
 set -euo pipefail
 
+if ! command -v node >/dev/null || ! command -v npm >/dev/null; then
+  sudo -n apt-get update
+  sudo -n apt-get install -y --no-install-recommends --no-remove nodejs-24 npm
+fi
+
 paseo="$HOME/.local/bin/paseo"
-if [[ ! -x "$paseo" ]] || [[ $("$paseo" --version) != 0.22.4 ]]; then
-  npm install --global --prefix "$HOME/.local" @getpaseo/cli@0.22.4
+paseo_version=0.22.4
+if [[ ! -x "$paseo" ]] || [[ $("$paseo" --version) != "$paseo_version" ]]; then
+  npm install --global --prefix "$HOME/.local" "@getpaseo/cli@$paseo_version"
 fi
 
 "$paseo" daemon config set daemon.listen 0.0.0.0:6767
@@ -61,7 +67,7 @@ ensure_registry_plugin() {
   } else {
     process.stdout.write(plugin.enabled ? plugin.status : "disabled");
   }
-' "$plugin_id" "$plugin_source")
+' "$plugin_id" "$plugin_source") || return
 
   case "$plugin_status" in
     missing) "$paseo" plugin add "$plugin_source" ;;
@@ -70,8 +76,12 @@ ensure_registry_plugin() {
   esac
 }
 
-ensure_registry_plugin anh-chu/genui genui
-ensure_registry_plugin roundreddot/better-paseo better-paseo
+if ! ensure_registry_plugin anh-chu/genui genui; then
+  printf 'Paseo プラグイン genui のセットアップに失敗しました。\n' >&2
+fi
+if ! ensure_registry_plugin roundreddot/better-paseo better-paseo; then
+  printf 'Paseo プラグイン better-paseo のセットアップに失敗しました。\n' >&2
+fi
 GUEST
 
   sbx port publish "$sandbox" 127.0.0.1:6767:6767/tcp4
